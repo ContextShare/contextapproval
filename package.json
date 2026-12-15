@@ -1,0 +1,25 @@
+{
+  "name": "@contextshare/contextapproval",
+  "version": "0.1.0",
+  "description": "Rank questions by uncertainty and recheck proposed choices for a visible inbox.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./component.json": "./component.json"
+  },
+  "files": [
+    "src",
+    "component.json"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ContextShare/contextapproval.git"
+  }
+}

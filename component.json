@@ -1,0 +1,15 @@
+{
+  "id": "contextapproval",
+  "version": "0.1.0",
+  "contract": "decision.preview.v1",
+  "core": ">=0.4.34 <0.5.0",
+  "scopes": [],
+  "exports": [
+    "uncertainty",
+    "compareItems",
+    "previewDefaults",
+    "recheckDefaults"
+  ],
+  "health": "Import the packed module and check the listed functions.",
+  "disabled": "Use the core reviewer or decide locally."
+}
