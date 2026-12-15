@@ -5,7 +5,7 @@ pipeline {
     disableConcurrentBuilds()
     skipDefaultCheckout(true)
     timeout(time: 10, unit: 'MINUTES')
-    buildDiscarder(logRotator(numToKeep: '20'))
+    buildDiscarder(logRotator(numToKeepStr: '20'))
   }
   triggers { githubPush() }
   stages {
