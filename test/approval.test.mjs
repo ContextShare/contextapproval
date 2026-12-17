@@ -87,3 +87,13 @@ test('rejects ambiguous, duplicate and oversized selections', () => {
   assert.equal(previewDefaults(max,[]).skipped.length,100);
   assert.throws(() => previewDefaults([...max,ref(100)], []));
 });
+
+test('a change to security impact excludes a default even if the revision and choice were reused', () => {
+  const original = item(1);
+  const {eligible} = previewDefaults([ref(1)], [original]);
+  assert.equal(eligible.length, 1);
+  const protectedItem = item(1, {question: {...original.question, impact: 'security'}});
+  assert.deepEqual(recheckDefaults(eligible, [protectedItem]), {
+    eligible: [], skipped: [{id: key(1), reason: 'Individual review required'}],
+  });
+});

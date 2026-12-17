@@ -20,7 +20,7 @@ if (eligible.length) {
 
 This package never saves, authorizes or submits a decision. The caller must authenticate, compute the effective state, verify an expiring preview against its exact list, and recheck permissions inside the transaction before committing. See the [core reviewer](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/src/lib/approval/reviewer.ts).
 
-Run `npm test` offline. Jenkins checks the package on each push to `main`. The archive and its checksum are build artifacts. No service or database is deployed.
+Run `npm test` offline. Jenkins checks the package on each push to `main`. The archive and its checksum are build artifacts. The component job never accesses the production database.
 
 ### Delivery
 
