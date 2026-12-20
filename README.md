@@ -1,6 +1,25 @@
 # ContextShare Approval
 
-`@contextshare/contextapproval` 0.1.0 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view. The [live Approval board](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/docs/components/approval.md) remains in core.
+Approvals owns the question inbox, task history, bridges, reviewer and waiter routes.
+
+## ContextShare integration
+
+The full application imports the reviewed [host sources](src/host) and their
+tests from the versioned package. The core build verifies every destination
+and checksum before compiling. Host modules run inside the authenticated
+application with its existing database, authorization and audit boundaries.
+The plain build excludes these modules. Core 0.4.52 or newer in the 0.4
+series supports this integration.
+
+The original implementation and history through
+[core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
+remain available for comparison. Make feature changes in this repository.
+Run `npm test` for the library. The core integration suite runs the host
+tests from the packaged sources against a disposable database.
+
+## Library entry point
+
+`@contextshare/contextapproval` 0.2.0 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';
@@ -18,7 +37,7 @@ if (eligible.length) {
 - `previewDefaults` takes 1–100 unique `{ id, revision }` references. Supply canonical UUIDs and positive integer revisions. Each visible item has an effective `state` and a `question` with `impact`, `recommended_id` and options with unique IDs. The result contains only `eligible` triples (ID, revision, choice ID) and `skipped` IDs with reasons.
 - `recheckDefaults` further restricts an exact list of eligible triples on fresh data. Changed, withdrawn, offline, sensitive and unreviewed items cannot enter the result.
 
-This package never saves, authorizes or submits a decision. The caller must authenticate, compute the effective state, verify an expiring preview against its exact list, and recheck permissions inside the transaction before committing. See the [core reviewer](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/src/lib/approval/reviewer.ts).
+The algorithm entry point never saves, authorizes or submits a decision. The caller must authenticate, compute the effective state, verify an expiring preview against its exact list, and recheck permissions inside the transaction before committing. See the [host reviewer](src/host/src/lib/approval/reviewer.ts).
 
 Run `npm test` offline. Jenkins checks the package on each push to `main`. The archive and its checksum are build artifacts. The component job never accesses the production database.
 
@@ -29,3 +48,10 @@ source and SHA-256 manifest to the private Linux worker registry keyed by full
 Git commit. A successful job triggers the core integration pipeline through
 its Jenkins upstream subscription. The application checks the current main
 revision again before deployment. Package publication alone never deploys.
+
+### Shared components
+
+Initialize the pinned [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
+with `git submodule update --init --checkout -- lib` before packaging.
+The core app uses the CDK controls for this component’s UI. This repository
+uses its offline verification script in `ci/verify.sh`. The host supplies React and the shared UI controls at build time. Standalone tests still work without the submodule.

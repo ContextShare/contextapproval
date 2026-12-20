@@ -1,7 +1,7 @@
 {
   "name": "@contextshare/contextapproval",
-  "version": "0.1.0",
-  "description": "Rank questions by uncertainty and recheck proposed choices for a visible inbox.",
+  "version": "0.2.0",
+  "description": "Approvals owns the question inbox, task history, bridges, reviewer and waiter routes.",
   "private": true,
   "type": "module",
   "engines": {
