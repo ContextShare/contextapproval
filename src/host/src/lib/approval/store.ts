@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { createHash } from 'crypto';
 import { sql, type SQL } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
@@ -16,7 +17,6 @@ export const digest = (input: unknown) => createHash('sha256').update(JSON.strin
 // Share the full ownership and binding check between the board and each link.
 // Keep it stricter than general session visibility, including for admins.
 export function ownedQuestions() {
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
   return sql`
     FROM approval_questions q
     JOIN sessions ON sessions.id=q.session_id AND sessions.owner_user_id=q.owner_id
@@ -28,7 +28,7 @@ export function ownedQuestions() {
     -- Losing account access hides the whole record, including terminal history.
     -- A revoked device alone should still leave the owner an audit trail.
     JOIN users u ON u.id=q.owner_id
-      AND ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::jsonb)` : sql`true`}`;
+      AND ${oidcMember()}`;
 }
 
 // Check browser membership, session visibility and the latest recorded message

@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './db';
@@ -24,18 +25,13 @@ const authorized = sql`FROM task_bridges b
 // The computed endpoints include complete ancestry, nearest policy identity,
 // revision and effective device lists. No policy data goes to the browser.
 const fingerprint = sql`encode(sha256(convert_to(jsonb_build_array(to_jsonb(r),to_jsonb(s))::text,'UTF8')),'hex')`;
-const groupRequired = () => {
-  const group = process.env.PCP_OIDC_REQUIRED_GROUP;
-  return group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`;
-};
-
 const approved = (ownerId: string) => sql`
   FROM task_bridges b
   JOIN users u ON u.id=b.owner_id
   CROSS JOIN LATERAL pcp_bridge_endpoint(b.owner_id,b.reader_task_id) r
   CROSS JOIN LATERAL pcp_bridge_endpoint(b.owner_id,b.source_task_id) s
   WHERE b.owner_id=${ownerId} AND b.state='approved'
-    AND ${groupRequired()} AND u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb
+    AND ${oidcMember()} AND u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb
     AND r.root_id<>s.root_id AND b.boundary_hash=${fingerprint}`;
 
 /** For the owner's diagram only. These edges never confer a device grant. */

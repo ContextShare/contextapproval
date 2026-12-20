@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
@@ -21,7 +22,6 @@ async function handle(request: NextRequest, write: boolean) {
     if (body && !body.success) throw new ApprovalError('INVALID_BRIDGE_REQUEST', 400);
     const action = body?.data;
     const owner = auth.actor.userId;
-    const group = process.env.PCP_OIDC_REQUIRED_GROUP;
     return reply(await db.transaction(async tx => {
       // Serialize duplicate commands before checking the exact session again.
       // A sign-out or account restriction can take effect during body transfer.
@@ -29,7 +29,7 @@ async function handle(request: NextRequest, write: boolean) {
       const [browser] = await tx.execute<{allowed: boolean; csrf_hash: string}>(sql`
         WITH held AS MATERIALIZED (
           SELECT w.csrf_hash,w.expires_at,
-            ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS allowed
+            ${oidcMember()} AS allowed
           FROM users u JOIN web_sessions w ON w.user_id=u.id
           WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)} FOR SHARE OF u,w
         )
