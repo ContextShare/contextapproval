@@ -1,6 +1,6 @@
 {
   "id": "contextapproval",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "contract": "decision.preview.v1",
   "core": ">=0.4.34 <0.5.0",
   "scopes": [],
@@ -14,6 +14,6 @@
   "disabled": "Use the core reviewer or decide locally.",
   "integration": {
     "contract": "contextshare.host.v1",
-    "core": ">=0.4.52 <0.5.0"
+    "core": ">=0.4.58 <0.5.0"
   }
 }

@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.52 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.58 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -19,7 +19,7 @@ tests from the packaged sources against a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.0 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.1 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';
