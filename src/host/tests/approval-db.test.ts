@@ -194,6 +194,25 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect(await db`SELECT count(*) FROM approval_questions`).toEqual(before);
   });
 
+  it('pins a JSON revision on this task only and rolls back an invalid demo', async () => {
+    const binding = await bind(), other = await bind();
+    const demo = {asset_id: randomUUID(), version: 1, sha256: 'a'.repeat(64)};
+    await db`INSERT INTO task_assets(id,owner_user_id,task_id,name,sha256,size_bytes,written_bytes)
+      VALUES (${demo.asset_id},'owner',${binding.task_id},'example.json',${demo.sha256},8,8)`;
+    await db`UPDATE task_assets SET version=2,sha256=${'b'.repeat(64)} WHERE id=${demo.asset_id}`;
+    const options = [{...question.options[0], demo},question.options[1]];
+    const p = await open(binding, {options});
+    expect((await item(poll(p))).question.options).toEqual(options);
+    for (const [scope, reference] of [[other,demo],[binding,{...demo, version:2}],[binding,{...demo, asset_id:randomUUID()}]] as const) {
+      const prompt = {...scope,id:randomUUID()};
+      const res = await agent(body(prompt,{options:[{...options[0],demo:reference}, options[1]]}));
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({code:'DEMO_UNAVAILABLE'});
+      expect(await db`SELECT id FROM approval_questions WHERE id=${prompt.id}`).toHaveLength(0);
+    }
+    await item(agent({...p,action:'cancel',revision:1}));
+  });
+
   it('requires the right auth surface, CSRF and ordinary account ownership at every action', async () => {
     const p = await open(await bind());
     expect((await approvals.GET(request('approvals'))).status).toBe(401);

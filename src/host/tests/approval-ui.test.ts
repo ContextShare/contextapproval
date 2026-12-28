@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
+import { parseDemo } from '../src/components/approvals/controls';
+import { questionSchema } from '../src/lib/approval/contract';
 import { RecommendationAction, ReviewRecommendations, ReviewResults } from '../src/components/approvals/review';
 import type { ApprovalItem } from '../src/lib/approval/contract';
 import { checkReview, completeReview, filterQuestions, nextQuestion, planReview, reviewVisible, type Review } from '../src/components/approvals/inbox';
@@ -31,6 +33,28 @@ function item(id: string, changes: Partial<ApprovalItem> = {}): ApprovalItem {
 }
 
 describe('Approval inbox', () => {
+  it('accepts only a pinned task document with the bounded sample vocabulary', () => {
+    const demo = { asset_id: 'bd1866da-af96-4523-9b48-0bc6c8884444', version: 1, sha256: 'a'.repeat(64) };
+    const {question} = item('demo');
+    question.options[0].demo = demo;
+    expect(questionSchema.parse(question)).toEqual(question);
+    for (const bad of [{url:'https://example.org/'}, {version:0}, {task_id:'other'}, {asset_id:'../foo'}, {sha256:'a'}]) {
+      expect(questionSchema.safeParse({...question, options:[{...question.options[0],demo:{...demo,...bad}},question.options[1]]}).success).toBe(false);
+    }
+    const row = {title:'Lint', subtitle:'When code changes', group:'Project', tone:'info', status:'Checked',
+      details:[{label:'Example',value:'<img src=x>'}]};
+    const view = {label:'Overview',layout:'table',columns:['Rule','Scope','Check'],rows:[row]};
+    const sample = {format:'contextshare.ui-demo.v1',sample:true,title:'Rules',views:[view]};
+    const doc = {file:{id:demo.asset_id, sha256:demo.sha256, version:1, name:'demo.json'},content:JSON.stringify(sample)};
+    expect(parseDemo(doc,demo)).toEqual(sample);
+    for (const content of ['{', ' '.repeat(65537), ...[{sample:false},{html:'<b>hi</b>'},{views:[view,view]},
+      {views:[{...view,layout:'script'}]},{views:[{...view,rows:Array(61).fill(row)}]}].map(x => JSON.stringify({...sample,...x}))]) {
+      expect(parseDemo({...doc,content},demo)).toBeNull();
+    }
+    for (const bad of [{version:2},{sha256:'b'.repeat(64)},{id:'another'},{name:'demo.html'}]) {
+      expect(parseDemo({...doc,file:{...doc.file,...bad}},demo)).toBeNull();
+    }
+  });
   it('orders uncertainty first, then age and ID, with unscored after a scored zero', () => {
     const questions = [item('z', { uncertainty: null }), item('x', { uncertainty: 0 }),
       item('b'), item('a'), item('latest', { created_at: later })];
@@ -152,6 +176,13 @@ describe('Approval recommendation preview', () => {
 describe('Approval review form', () => {
   // Vitest uses the classic JSX transform while Next supplies the automatic runtime.
   beforeAll(() => { vi.stubGlobal('React', React); });
+  it('keeps the preview button outside the radio label, including in history', () => {
+    const row = item('review');
+    row.question.options[0].demo = {asset_id:'bd1866da-af96-4523-9b48-0bc6c8884444', version:1, sha256:'a'.repeat(64)};
+    expect(render(row)).toMatch(/<\/label><div[^>]*><div[^>]*><button[^>]*aria-label="Preview demo for SQL"/);
+    expect(render({...row,state:'consumed'})).toContain('Preview demo for SQL');
+    expect(render(item('plain'))).not.toContain('Preview demo');
+  });
   afterAll(() => { vi.unstubAllGlobals(); });
   const render = (question: ApprovalItem) => renderToStaticMarkup(React.createElement(QuestionDetail, {
     item: question, busy: false, respond: vi.fn(),
