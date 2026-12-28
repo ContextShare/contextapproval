@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Check, Clock3, FileText, MessageCircleQuestion, MessageSquare, Monitor, TriangleAlert } from 'lucide-react';
 import type { ApprovalItem, Question } from '@/lib/approval/contract';
 import { formatTime, unsupportedWait, type ResponseAction } from './inbox';
-import { input, LatestMessageLink, link, ModelConfidence, primary, quiet, secondary, Status, Uncertainty } from './controls';
+import { DemoButton, input, LatestMessageLink, link, ModelConfidence, primary, quiet, secondary, Status, Uncertainty } from './controls';
 
 type QuestionProps = {
   item: ApprovalItem;
@@ -111,8 +111,10 @@ function Discussion({ item }: { item: ApprovalItem }) {
             <summary className={`cursor-pointer ${link}`}>View revision {entry.revision}</summary>
             <p className="font-semibold">{entry.question.title}</p>
             <Brief question={entry.question} />
-            {entry.question.options.map(option => <Option key={option.id} option={option}
-              recommended={entry.question?.recommended_id === option.id} />)}
+            {entry.question.options.map(option => <div key={option.id} className="space-y-2">
+              <Option option={option} recommended={entry.question?.recommended_id === option.id} />
+              {option.demo && <DemoButton task={item.task_id} pin={option.demo} label={option.label} />}
+            </div>)}
           </details>}
         </li>)}
       </ol>
@@ -159,7 +161,7 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
         <TriangleAlert size={17} className="mt-0.5 shrink-0" />
         {question.impact === 'security' ? 'Security-sensitive' : 'Destructive'} decision. Individual review required.
       </p>}
-      <fieldset disabled={busy || !choose} className="min-w-0 space-y-2.5">
+      <fieldset className="min-w-0 space-y-2.5">
         <legend className="mb-1 w-full">
           <span className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold">{choose ? 'Choose one option' : 'Options'}</span>
@@ -168,14 +170,19 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
         </legend>
         {question.options.map(option => {
           const selected = (choose ? choice : decision?.choice_id) === option.id;
-          return <label key={option.id} className={`flex items-start gap-3 rounded-lg border p-3 sm:p-4
+          return <div key={option.id} className={`rounded-lg border
             ${choose ? 'cursor-pointer hover:border-sky-500 focus-within:ring-2 focus-within:ring-sky-600' : ''}
             ${selected ? 'border-sky-600 bg-sky-50 dark:border-sky-400 dark:bg-sky-950/40' : 'border-slate-200 dark:border-slate-700'}`}>
-            {choose && <input type="radio" name="choice" value={option.id} aria-label={option.label} checked={selected}
+            <label className={`flex items-start gap-3 p-3 sm:p-4 ${choose ? 'cursor-pointer' : ''}`}>
+            {choose && <input disabled={busy} type="radio" name="choice" value={option.id} aria-label={option.label} checked={selected}
               className="mt-0.5 h-4 w-4 shrink-0 accent-sky-700 dark:accent-sky-400" onChange={() => setChoice(option.id)} />}
             {!choose && selected && <Check size={18} aria-label="Selected" className="shrink-0 text-sky-700 dark:text-sky-300" />}
             <Option option={option} recommended={question.recommended_id === option.id} />
-          </label>;
+            </label>
+            {option.demo && <div className="px-3 pb-3 sm:px-4 sm:pb-4">
+              <DemoButton task={item.task_id} pin={option.demo} label={option.label} />
+            </div>}
+          </div>;
         })}
       </fieldset>
       {(open || item.can_local) && <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">

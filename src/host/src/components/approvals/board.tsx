@@ -36,6 +36,7 @@ function Queue({ items, current, section, choose }: {
           <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs empty:hidden">
             {question.urgency === 'urgent' && <span className="font-medium text-rose-700 dark:text-rose-300">Urgent</span>}
             {question.impact !== 'normal' && <span className="font-medium text-amber-800 dark:text-amber-300">Individual review</span>}
+              {question.options.some(o => o.demo) && <span className="font-medium text-violet-800 dark:text-violet-300">UI demos</span>}
             {state === 'open' && !question.recommended_id && <span className={quiet}>No recommendation</span>}
           </span>
         </button>

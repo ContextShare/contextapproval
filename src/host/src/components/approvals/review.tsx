@@ -3,7 +3,7 @@ import { ListChecks } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import type { ApprovalItem } from '@/lib/approval/contract';
 import { formatTime, previewLimit, type BatchResult, type Review, type ReviewPlan } from './inbox';
-import { LatestMessageLink, ModelConfidence, primary, quiet, secondary, Uncertainty } from './controls';
+import { DemoButton, LatestMessageLink, ModelConfidence, primary, quiet, secondary, Uncertainty } from './controls';
 
 export type Preview = {
   rows: ApprovalItem[];
@@ -99,6 +99,7 @@ export function ReviewRecommendations({ preview, busy, close, confirm }: Props) 
               </p>
               <p className={quiet}>Advantage · {choice.advantage}</p>
               <p className={quiet}>Drawback · {choice.drawback}</p>
+              {choice.demo && <DemoButton task={row.task_id} label={choice.label} pin={choice.demo} inline />}
               <div className={`flex flex-wrap items-center gap-x-3 text-xs ${quiet}`}>
                 <span>{id} · Revision {revision}</span>
                 <LatestMessageLink id={id} title={row.question.title} />
