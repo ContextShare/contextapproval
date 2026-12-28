@@ -2,6 +2,22 @@
 
 Approvals owns the question inbox, task history, bridges, reviewer and waiter routes.
 
+## Option previews
+
+Version 0.2.2 lets an option pin a JSON demo in the current task's private
+Artifacts folder. Send `demo` with `asset_id`, `version` and `sha256` on
+the option. Omit it for an ordinary text choice. Both creation and revision
+check the owner's file and exact version. The agent receives no file access.
+
+The board labels these questions **UI demos**. Choose **Preview demo** to
+filter sample rows, switch views and expand details without choosing an
+answer. A saved question always refers to its original file version.
+Only the owner's browser reads that version, on demand. The viewer accepts
+`contextshare.ui-demo.v1` with `sample: true` and table, timeline or board
+views. Supply fictional data only. Strings display as plain text. The
+format has no executable actions, arbitrary URLs, HTML or data connectors.
+See [the contract](src/host/src/lib/approval/contract.ts) for limits.
+
 ## ContextShare integration
 
 The full application imports the reviewed [host sources](src/host) and their

@@ -1,14 +1,34 @@
 import { isDeepStrictEqual } from 'node:util';
 import { sql } from 'drizzle-orm';
+import { componentEnabled } from '../component-settings';
 import { resolveBinding } from '../session-binding';
 import { accountDevice, type Connection } from '../plugin-auth';
 import { pluginConfigSchema } from '../plugin-contract';
 import { verifySessionWriterLock } from '../session-writer-lock';
 import { ApprovalError } from './component';
 import { digest, item, rows, save, type Tx } from './store';
-import type { PluginRequest } from './contract';
+import type { PluginRequest, Question } from './contract';
 
 const denied = () => new ApprovalError('NOT_BOUND_TO_WAITER', 403);
+
+// Validate metadata only. Never return file contents to the plugin or add
+// them to history. The owner's Artifacts session separately authorizes reads.
+async function checkDemos(tx: Tx, owner: string, task: string, question: Question) {
+  const refs = question.options.flatMap(option => option.demo ? [option.demo] : []);
+  if (!refs.length) return;
+  const unavailable = () => new ApprovalError('DEMO_UNAVAILABLE', 409,
+    'The selected JSON revision is unavailable in this task. Check Artifacts and the file version.');
+  if (!await componentEnabled('contextartifacts', owner, tx)) throw unavailable();
+  const [invalid] = await tx.execute(sql`
+    SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(refs)}::jsonb)
+      AS r(asset_id uuid,version integer,sha256 text)
+    WHERE NOT EXISTS (
+      SELECT FROM task_assets f JOIN task_asset_versions v ON v.asset_id=f.id
+      WHERE f.owner_user_id=${owner} AND f.task_id=${task} AND lower(f.name) LIKE '%.json'
+        AND f.id=r.asset_id AND v.version=r.version AND v.sha256=r.sha256 AND v.size_bytes>0
+    ) LIMIT 1`);
+  if (invalid) throw unavailable();
+}
 
 async function checkWriter(tx: Tx, instance: Connection, b: PluginRequest) {
   if (!accountDevice(instance) || !pluginConfigSchema.parse(instance.desiredConfig).sync_enabled) throw denied();
@@ -47,6 +67,9 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
         AND c.purpose='upload' AND c.local_key=${session.externalKey} AND c.expires_at IS NULL
       ON CONFLICT DO NOTHING RETURNING id`);
     created = Boolean(added);
+    // Check only new writes so lost replies remain recoverable even when
+    // the owner has since disabled Artifacts. Failure rolls back the insert.
+    if (created) await checkDemos(tx, owner, b.task_id, b.question);
   }
 
   const [row] = await rows(tx, owner, sql`q.id=${b.id} AND q.session_id=${session.id} AND q.task_id=${b.task_id}
@@ -82,6 +105,7 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
     if (!enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
     if (row.state !== 'clarification' || !row.can_clarify || row.revision >= 32)
       throw new ApprovalError('REVISION_NOT_REQUESTED');
+    await checkDemos(tx, owner, b.task_id, b.question);
     row.revision++;
     row.clarification = null;
     row.question = b.question;
