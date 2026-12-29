@@ -113,7 +113,7 @@ function Discussion({ item }: { item: ApprovalItem }) {
             <Brief question={entry.question} />
             {entry.question.options.map(option => <div key={option.id} className="space-y-2">
               <Option option={option} recommended={entry.question?.recommended_id === option.id} />
-              {option.demo && <DemoButton task={item.task_id} pin={option.demo} label={option.label} />}
+              {option.demo && <DemoButton task={item.task_id} approval={item.id} pin={option.demo} label={option.label} />}
             </div>)}
           </details>}
         </li>)}
@@ -171,7 +171,7 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
         {question.options.map(option => {
           const selected = (choose ? choice : decision?.choice_id) === option.id;
           return <div key={option.id} className={`rounded-lg border
-            ${choose ? 'cursor-pointer hover:border-sky-500 focus-within:ring-2 focus-within:ring-sky-600' : ''}
+            ${choose ? 'hover:border-sky-500 focus-within:ring-2 focus-within:ring-sky-600' : ''}
             ${selected ? 'border-sky-600 bg-sky-50 dark:border-sky-400 dark:bg-sky-950/40' : 'border-slate-200 dark:border-slate-700'}`}>
             <label className={`flex items-start gap-3 p-3 sm:p-4 ${choose ? 'cursor-pointer' : ''}`}>
             {choose && <input disabled={busy} type="radio" name="choice" value={option.id} aria-label={option.label} checked={selected}
@@ -180,7 +180,7 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
             <Option option={option} recommended={question.recommended_id === option.id} />
             </label>
             {option.demo && <div className="px-3 pb-3 sm:px-4 sm:pb-4">
-              <DemoButton task={item.task_id} pin={option.demo} label={option.label} />
+              <DemoButton task={item.task_id} approval={item.id} pin={option.demo} label={option.label} thumbnail />
             </div>}
           </div>;
         })}
