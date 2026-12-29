@@ -6,53 +6,15 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { ApprovalItem, Question } from '../src/lib/approval/contract';
 
+import {
+  type Browser, type Auth, type Binding, type Prompt, type Preview, question, caps, credential, ref, answer, request, success
+} from './approval-fixtures';
+
 const base = process.env.PCP_TEST_DATABASE_URL;
 const url = base ? new URL(base) : undefined;
 const enabled = url && /test/i.test(url.pathname) && (
   ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
 );
-type Browser = {sessionValue: string; csrfValue: string};
-type Auth = Browser | string;
-type Binding = {native_id: string; run_id: string; session_id: string; task_id: string};
-type Prompt = Binding & {id: string};
-type Revision = {id: string; revision: number};
-type Default = Revision & {choice_id: string};
-type Preview = {preview_id: string; eligible: Default[]; skipped: {id: string; reason: string}[]};
-const question: Question = {
-  title: 'How should the fallback query run?', where: 'Search, fallback query',
-  why: 'Index is optional', how: 'Test a restored database', context: 'Evaluate query cost and recall.',
-  impact: 'normal', urgency: 'normal', recommended_id: 'bounded',
-  options: [
-    {id: 'bounded', label: 'Limit SQL rows', advantage: 'Small change', drawback: 'Lower recall', confidence: 0.55},
-    {id: 'index', label: 'Full text', advantage: 'Better recall', drawback: 'Index cost', confidence: 0.45},
-  ],
-};
-const caps = ['decision.wait.v1', 'decision.clarify.v1'];
-const credential = () => 'pcpi_' + randomBytes(32).toString('hex');
-const ref = ({id}: Prompt, revision = 1) => ({id, revision});
-const answer = (p: Prompt, choice_id = 'bounded', revision = 1) => ({
-  ...ref(p, revision), action: 'answer', choice_id, reason: 'Reviewed cost and recall',
-});
-
-function request(path: string, auth?: Auth, body?: object) {
-  const headers: Record<string, string> = {'content-type': 'application/json'};
-  if (typeof auth === 'string') headers.authorization = `Bearer ${auth}`;
-  else if (auth) {
-    headers.cookie = `__Host-pcp_session=${auth.sessionValue}`;
-    headers['x-pcp-csrf'] = auth.csrfValue;
-  }
-  return new NextRequest('https://pcp.test/api/v1/' + path, {
-    method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
-  });
-}
-
-async function success<T>(result: Promise<Response>): Promise<T> {
-  const res = await result;
-  const body = await res.json();
-  expect(res.status, body.code).toBe(200);
-  return body;
-}
-
 describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', () => {
   let db: ReturnType<typeof postgres>;
   let lifecycle: typeof import('../src/app/api/v1/plugin/lifecycle/route');
@@ -211,6 +173,34 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
       expect(await db`SELECT id FROM approval_questions WHERE id=${prompt.id}`).toHaveLength(0);
     }
     await item(agent({...p,action:'cancel',revision:1}));
+  });
+
+  it('binds HTML demos to the original task and question, including closed history', async () => {
+    const binding = await bind();
+    const demo = {asset_id:randomUUID(),version:1,sha256:'c'.repeat(64)};
+    await db`INSERT INTO task_assets(id,owner_user_id,task_id,name,sha256,size_bytes,written_bytes)
+      VALUES (${demo.asset_id},'owner',${binding.task_id},'screen.html',${demo.sha256},32,32)`;
+    const options = [{...question.options[0],demo},question.options[1]];
+    const p = await open(binding,{options});
+    const {visibleDemo} = await import('../src/extensions/approval/server');
+    const {db:app} = await import('../src/lib/db');
+    const review = (opts: {owner?:string;task?:string;id?:string;pin?:typeof demo} = {}) =>
+      app.transaction(tx => visibleDemo(tx,{kind:'user',userId:opts.owner ?? 'owner',displayName:'Test',isAdmin:true},
+        opts.id ?? p.id,opts.task ?? p.task_id,opts.pin ?? demo));
+    expect(await review()).toBe(true);
+    expect(await review({owner:'other'})).toBe(false);
+    expect(await review({id:randomUUID()})).toBe(false);
+    expect(await review({task:'other'})).toBe(false);
+    expect(await review({pin:{...demo,version:2}})).toBe(false);
+    await item(agent({...p,action:'cancel',revision:1}));
+    expect(await review()).toBe(true);
+    const moved = randomUUID();
+    await db`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES (${moved},${moved},'Other project','owner')`;
+    await db`UPDATE sessions SET project_id=${moved} WHERE id=${p.session_id}`;
+    expect(await review()).toBe(false);
+    await db`UPDATE sessions SET project_id=NULL,archived=true WHERE id=${p.session_id}`;
+    expect(await review()).toBe(false);
   });
 
   it('requires the right auth surface, CSRF and ordinary account ownership at every action', async () => {
