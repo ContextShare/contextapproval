@@ -17,14 +17,14 @@ async function checkDemos(tx: Tx, owner: string, task: string, question: Questio
   const refs = question.options.flatMap(option => option.demo ? [option.demo] : []);
   if (!refs.length) return;
   const unavailable = () => new ApprovalError('DEMO_UNAVAILABLE', 409,
-    'The selected JSON revision is unavailable in this task. Check Artifacts and the file version.');
+    'The selected demo revision is unavailable in this task. Check Artifacts and the file version.');
   if (!await componentEnabled('contextartifacts', owner, tx)) throw unavailable();
   const [invalid] = await tx.execute(sql`
     SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(refs)}::jsonb)
       AS r(asset_id uuid,version integer,sha256 text)
     WHERE NOT EXISTS (
       SELECT FROM task_assets f JOIN task_asset_versions v ON v.asset_id=f.id
-      WHERE f.owner_user_id=${owner} AND f.task_id=${task} AND lower(f.name) LIKE '%.json'
+      WHERE f.owner_user_id=${owner} AND f.task_id=${task} AND (lower(f.name) LIKE '%.json' OR lower(f.name) LIKE '%.html')
         AND f.id=r.asset_id AND v.version=r.version AND v.sha256=r.sha256 AND v.size_bytes>0
     ) LIMIT 1`);
   if (invalid) throw unavailable();

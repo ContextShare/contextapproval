@@ -4,19 +4,26 @@ Approvals owns the question inbox, task history, bridges, reviewer and waiter ro
 
 ## Option previews
 
-Version 0.2.2 lets an option pin a JSON demo in the current task's private
+Version 0.2.3 lets an option pin a JSON or HTML demo in the current task's private
 Artifacts folder. Send `demo` with `asset_id`, `version` and `sha256` on
 the option. Omit it for an ordinary text choice. Both creation and revision
 check the owner's file and exact version. The agent receives no file access.
 
-The board labels these questions **UI demos**. Choose **Preview demo** to
+The board labels these questions **UI demos**. The selected question shows
+a thumbnail for each demo. Choose **Preview demo** to
 filter sample rows, switch views and expand details without choosing an
 answer. A saved question always refers to its original file version.
-Only the owner's browser reads that version, on demand. The viewer accepts
+**Open in Artifacts** opens the exact version in a read-only page, including
+from history. A change to the session’s project hides the original preview.
+Only the owner’s browser reads the file. The JSON viewer accepts
 `contextshare.ui-demo.v1` with `sample: true` and table, timeline or board
 views. Supply fictional data only. Strings display as plain text. The
 format has no executable actions, arbitrary URLs, HTML or data connectors.
-See [the contract](src/host/src/lib/approval/contract.ts) for limits.
+HTML files use the shared Artifacts viewer. An isolated frame permits local
+controls such as disclosure rows and checkboxes. It blocks scripts, forms,
+navigation and network or project data access. See the
+[preview guide](https://github.com/ContextShare/contextshare/blob/main/docs/components/artifacts.md)
+for format limits.
 
 ## ContextShare integration
 
@@ -24,7 +31,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.58 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.65 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -35,7 +42,7 @@ tests from the packaged sources against a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.1 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.3 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';

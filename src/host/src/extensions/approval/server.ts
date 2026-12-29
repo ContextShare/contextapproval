@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { approvalComponent } from '@/lib/approval/component';
 import { item, ownedQuestions, rows } from '@/lib/approval/store';
+import type { DemoReference } from '@/lib/artifact-preview';
+import { visibleSessionsFilter } from '@/lib/session-access';
 import { db } from '@/lib/db';
 import type { LifecycleTx } from '@/lib/session-writer-lock';
 import type { Owner } from '@/lib/session-health/evidence';
@@ -34,4 +36,18 @@ export async function approvalNotification(owner: string, id: string, revision: 
   const origin = process.env.PCP_APP_URL;
   if (!origin || !URL.canParse(origin) || new URL(origin).protocol !== 'https:') return message;
   return message + '\n' + new URL('/approvals?id=' + question.id, new URL(origin).origin).href;
+}
+
+// A saved option is readable in history only while the question still
+// belongs to this owner, task and exact session/project binding.
+export async function visibleDemo(tx: LifecycleTx, actor: Owner, approval: string, task: string, pin: DemoReference) {
+  if (!approvalComponent().enabled) return false;
+  const [allowed] = await tx.execute(sql`
+    SELECT 1 ${ownedQuestions()}
+    WHERE q.id=${approval}::uuid AND q.owner_id=${actor.userId} AND q.task_id=${task}
+      AND u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb
+      AND (${visibleSessionsFilter(actor) ?? sql`true`})
+      AND q.history @> ${JSON.stringify([{question:{options:[{demo:pin}]}}])}::jsonb
+    FOR SHARE OF sessions,q`);
+  return !!allowed;
 }

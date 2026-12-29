@@ -1,34 +1,10 @@
+import { demoReference } from '@/lib/artifact-preview';
 import { z } from 'zod';
 import { uncertainty } from '../contextapproval.mjs';
 
 const text = (limit: number) => z.string().trim().min(1).max(limit);
 const choiceId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
-// A question may pin an existing task document. The server derives the
-// owner and task from the live writer. There is no URL or file path input.
-const demoReference = z.object({
-  asset_id: z.string().uuid().toLowerCase(),
-  version: z.number().int().min(1).max(1024),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-}).strict();
-export type DemoReference = z.infer<typeof demoReference>;
-
-const sampleLabel = text(96).regex(/^[^\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+$/u);
-const sampleRow = z.object({
-  title: sampleLabel, subtitle: text(240), group: sampleLabel,
-  status: sampleLabel, tone: z.enum(['neutral', 'info', 'success', 'attention']),
-  details: z.array(z.object({label: sampleLabel, value: text(480)}).strict()).min(1).max(8),
-}).strict();
-// A small vocabulary of local controls. All supplied strings render as
-// plain text, including Markdown, URLs, and anything resembling markup.
-export const demoSchema = z.object({
-  format: z.literal('contextshare.ui-demo.v1'), sample: z.literal(true), title: sampleLabel,
-  views: z.array(z.object({
-    label: sampleLabel, layout: z.enum(['table', 'timeline', 'board']),
-    columns: z.tuple([sampleLabel, sampleLabel, sampleLabel]),
-    rows: z.array(sampleRow).min(1).max(60),
-  }).strict()).min(1).max(6),
-}).strict().refine(demo => new Set(demo.views.map(v => v.label)).size === demo.views.length);
-export type DemoDocument = z.infer<typeof demoSchema>;
+export { demoSchema, type DemoReference, type DemoDocument } from '@/lib/artifact-preview';
 
 const choice = z.object({
   id: choiceId, label: text(180), advantage: text(600), drawback: text(600),
