@@ -26,8 +26,8 @@ function Queue({ items, current, section, choose }: {
           onClick={() => choose(id)}>
           <span className="flex flex-wrap items-center justify-between gap-2">
             <Status state={state} />
-            {section === 'inbox' ? <Uncertainty value={uncertainty} />
-              : <time className={`text-xs ${quiet}`} dateTime={time}>{formatTime(time)}</time>}
+            {section === 'history' ? <time className={`text-xs ${quiet}`} dateTime={time}>{formatTime(time)}</time>
+              : uncertainty == null ? <span className="sr-only">Unmeasured</span> : <Uncertainty value={uncertainty} />}
           </span>
           <span className="mt-2 flex items-center justify-between gap-2">
             <span dir="auto" className="line-clamp-3 font-semibold [overflow-wrap:anywhere]">{question.title}</span>
