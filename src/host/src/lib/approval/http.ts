@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { privateJson as reply } from '../private-json';
 import { boundedText } from '../bounded-body';
 import { LifecycleError } from '../session-writer-lock';
 import { ApprovalError } from './component';
@@ -6,8 +6,7 @@ import { ApprovalError } from './component';
 // Match the adapter's PCP token formats even next to Markdown underscores.
 const pcpCredential = /pcp(?:[bcims]|_cgpt)_[0-9a-f]{16,}/iu;
 
-export const reply = (body: unknown, status = 200) =>
-  NextResponse.json(body, {status, headers: {'Cache-Control':'private, no-store'}});
+export { reply };
 
 // Keep obvious credentials out of version history even for nonstandard clients.
 // An unpaired UTF-16 surrogate or NUL cannot round-trip through PostgreSQL JSONB.

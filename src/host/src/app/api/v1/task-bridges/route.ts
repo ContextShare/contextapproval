@@ -2,7 +2,7 @@ import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { authenticateUi } from '@/lib/ui-auth';
 import { csrfMatches, CSRF_HEADER, SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 import { ApprovalError } from '@/lib/approval/component';
@@ -18,7 +18,7 @@ async function handle(request: NextRequest, write: boolean) {
     const cookie = request.cookies.get(SESSION_COOKIE)?.value;
     if (auth.actor.kind!=='user' || !cookie) throw new ApprovalError('OWNER_SIGN_IN_REQUIRED', 403);
     if (request.nextUrl.search) throw new ApprovalError('INVALID_BRIDGE_QUERY', 400);
-    const body = write ? bridgeAction.safeParse(await boundedText(request, 4096).then(JSON.parse).catch(() => null)) : null;
+    const body = write ? bridgeAction.safeParse(await boundedJson(request, 4096)) : null;
     if (body && !body.success) throw new ApprovalError('INVALID_BRIDGE_REQUEST', 400);
     const action = body?.data;
     const owner = auth.actor.userId;
