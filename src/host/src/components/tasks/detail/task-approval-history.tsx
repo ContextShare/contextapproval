@@ -3,7 +3,7 @@
 import { Pager } from '@cdk/pager';
 import { useVisibleRead } from '@cdk/visible-read';
 import { useState } from 'react';
-import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
+import { browserSession } from '@/lib/client-auth';
 import type { ApprovalState } from '@/lib/approval/contract';
 import { LatestMessageLink, link, quiet, secondary, Status } from '@/components/approvals/controls';
 import { formatTime } from '@/components/approvals/inbox';
@@ -22,17 +22,17 @@ function History({taskId}: {taskId: string}) {
   const [page, setPage] = useState(1);
   const url = '/api/v1/tasks/' + encodeURIComponent(taskId) + '/approvals?page=' + page;
   const { data: result, failed, refresh } = useVisibleRead<Page | string>(url, async signal => {
-    const csrf = csrfCookie();
-    const current = () => !!csrf && csrf === csrfCookie() && !breakGlassToken();
+    const reader = browserSession();
     const denied = { data: 'Only the signed-in task owner can see these approvals.', current: () => true };
-    if (!current()) return denied;
-    const response = await fetch(url, { headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal });
-    const data: Page = await response.json();
+    if (!reader?.personal) return denied;
+    const {current} = reader;
+    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal });
     if (!current() || [401,403,404].includes(response.status)) return denied;
     if (response.status === 503) return { data: 'Approvals are disabled.', current };
+    const data: Page = await response.json();
     if (!response.ok || data.page !== page || !Array.isArray(data.items)) throw Error();
     return { data, current };
-  }, { refreshOnFocus: true });
+  }, { refreshOnFocus: true, timeoutMs: 15_000 });
   const error = failed ? 'Could not load task approvals.' : typeof result === 'string' ? result : '';
   const data = typeof result === 'string' ? undefined : result;
 
