@@ -101,7 +101,7 @@ export function ReviewRecommendations({ preview, busy, close, confirm }: Props) 
               <p className={quiet}>Drawback · {choice.drawback}</p>
               {choice.demo && <DemoButton task={row.task_id} approval={row.id} label={choice.label} pin={choice.demo} inline />}
               <div className={`flex flex-wrap items-center gap-x-3 text-xs ${quiet}`}>
-                <span>{id} · Revision {revision}</span>
+                <span>{id} · Revision {row.revision_label ?? revision}</span>
                 <LatestMessageLink id={id} title={row.question.title} />
               </div>
             </li>;

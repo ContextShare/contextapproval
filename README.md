@@ -2,9 +2,39 @@
 
 Approvals owns the question inbox, task history, bridges, reviewer and waiter routes.
 
+## Revisions and branches
+
+Use the **Revision** menu to inspect earlier option cards, demos, questions
+and replies. Only the current open revision accepts a choice. To revisit a
+proposal, select its revision and choose **Branch from revision**. The
+agent can revise a pending question or submit a fresh one after closure.
+Every branch needs a new decision.
+
+The display label `revision_label` may be dotted. Keep using integer
+`revision` for all updates. On an open question, `clarify` accepts an
+optional `source_revision` alongside the current revision. The waiter
+receives `clarification_source` with the selected revision, label and prompt.
+An ordinary clarification advances 2.1 to 2.2. A new branch from 2.1 starts
+at 2.1.1. For an acknowledged, cancelled, local or expired source, submit a
+fresh `create` with a new UUID, `source_id` and numeric `source_revision`
+in the same owner's task. This starts a new review at API revision 1.
+
 ## Option previews
 
-Version 0.2.3 lets an option pin a JSON or HTML demo in the current task's private
+The Codex adapter can [attach a small HTML page](https://github.com/ContextShare/contextshare/blob/main/docs/approval-adapter.md#attach-an-html-preview)
+when creating or revising a question. Add `--preview bounded=bounded.html`
+for the option named `bounded`. Each page can use 16 KiB of UTF-8 text,
+all pages together 40 KiB and the entire encoded request 64 KiB. Keep
+credentials and real user data out of examples.
+
+Choose **Approval folder** for the read-only `approval/<UUID>/` folder in
+Artifacts. The server uses the waiting session’s project, falling back
+to its task. Core migration 070 stores pages privately by approval,
+revision and option. Only the verified pin enters history and waiter
+responses. Reuse it for the same option on a later revision of that
+question. A new approval ID requires a fresh upload.
+
+An option can also pin a JSON or HTML demo in the current task’s private
 Artifacts folder. Send `demo` with `asset_id`, `version` and `sha256` on
 the option. Omit it for an ordinary text choice. Both creation and revision
 check the owner's file and exact version. The agent receives no file access.
@@ -31,7 +61,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.65 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.66 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -42,7 +72,7 @@ tests from the packaged sources against a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.3 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.4 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';

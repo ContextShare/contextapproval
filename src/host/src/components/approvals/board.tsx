@@ -170,7 +170,7 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
             <ArrowLeft size={16} /> Back to questions
           </button>}
           {selected ? <div onFocusCapture={() => { if (!id && !completed) select(selected.id); }}>
-            <QuestionDetail key={`${selected.id}:${selected.revision}:${selected.state}`} item={selected}
+            <QuestionDetail key={selected.id} item={selected}
               busy={board.busy} respond={board.respond} />
           </div> : <div className={`flex min-h-64 flex-col items-center justify-center gap-3 px-5 text-center text-sm ${quiet}`}>
             <ListChecks size={30} />

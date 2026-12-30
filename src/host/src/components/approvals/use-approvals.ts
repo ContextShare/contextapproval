@@ -22,6 +22,7 @@ const guidance = new Map([
   ['NO_LONGER_OPEN', 'The question is no longer open. Check the latest decision and status.'],
   ['ALREADY_HANDLED', 'Someone already responded. Check the latest decision and status.'],
   ['CANNOT_CLARIFY', 'The agent cannot accept another clarification for this question.'],
+  ['INVALID_SOURCE_REVISION', 'This revision is unavailable. Choose a saved revision from this question.'],
   ['WAIT_EXPIRED', 'The question or agent connection expired. Check the latest status.'],
   ['PREVIEW_REQUIRED', 'The preview changed or expired. Choose Approve all recommended again.'],
   ['OWNER_SIGN_IN_REQUIRED', 'Sign in as the owner of the questions to review them.'],
@@ -154,7 +155,8 @@ export function useApprovals(initialId: string) {
   async function respond(action: ResponseAction) {
     const saved = await request<{ item: ApprovalItem }>(action);
     if (saved) {
-      setNotice(success[action.action]);
+      setNotice(action.action === 'clarify' && action.source_revision
+        ? 'Sent the branch request to the agent.' : success[action.action]);
       setInbox(value => value && { ...value, items: value.items.map(item => item.id === action.id ? saved.item : item) });
     }
     await refresh(false, true);

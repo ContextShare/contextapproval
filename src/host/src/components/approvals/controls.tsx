@@ -3,6 +3,7 @@ import { ExternalLink, PanelsTopLeft } from 'lucide-react';
 import { Modal } from '@/components/modal';
 import { ArtifactPreview, DemoThumbnail, HtmlThumbnail } from '@/components/artifact-preview';
 import { usePinnedArtifact } from '@/components/pinned-artifact';
+import { useComponentSettingsState } from '@/lib/use-component-settings';
 import { previewLink, visualFor, type PreviewSource } from '@/lib/artifact-preview';
 import type { ApprovalItem } from '@/lib/approval/contract';
 export { parseDemo } from '@/lib/artifact-preview';
@@ -55,10 +56,13 @@ export function DemoButton({task, approval, pin, label, inline = false, thumbnai
   label: string; inline?: boolean; thumbnail?: boolean;
 }) {
   const [open, show] = useState(false);
+  const {settings,failed} = useComponentSettingsState();
+  const enabled = settings?.components.some(component => component.id === 'contextartifacts' && component.enabled);
   const source = {task,approval,pin};
   const href = previewLink(source);
-  const {doc,error,reload} = usePinnedArtifact(source, thumbnail || open);
+  const {doc,error,reload} = usePinnedArtifact(source, !!enabled && (thumbnail || open));
   const visual = useMemo(() => doc && visualFor(doc.file.name,doc.content), [doc]);
+  if (failed || enabled === false) return <p className={quiet+' text-sm'} role="status">Artifacts preview unavailable.</p>;
   const status = error ? <p role="alert" className="text-sm">{error}{' '}
     <button type="button" className={link} onClick={reload}>Retry</button></p>
     : !doc ? <p role="status" className={quiet + ' text-sm'}>Opening demo…</p>

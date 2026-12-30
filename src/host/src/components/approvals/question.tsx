@@ -1,7 +1,11 @@
 import Link from 'next/link';
 import { useState } from 'react';
-import { Check, Clock3, FileText, MessageCircleQuestion, MessageSquare, Monitor, TriangleAlert } from 'lucide-react';
-import type { ApprovalItem, Question } from '@/lib/approval/contract';
+import { Check, Clock3, FileText, FolderOpen, MessageCircleQuestion, MessageSquare, Monitor, TriangleAlert } from 'lucide-react';
+import { approvalFolderLink, approvalUpload } from '@/lib/artifact-preview';
+import { useComponentEnabled } from '@/lib/use-component-settings';
+import { uncertainty, type ApprovalItem, type Question } from '@/lib/approval/contract';
+import { canBranchFrom, exchanges, revisions } from '@/lib/approval/revisions';
+import { control } from '@cdk/styles';
 import { formatTime, unsupportedWait, type ResponseAction } from './inbox';
 import { DemoButton, input, LatestMessageLink, link, ModelConfidence, primary, quiet, secondary, Status, Uncertainty } from './controls';
 
@@ -24,6 +28,8 @@ const stateText = {
 };
 
 function Scope({ item }: { item: ApprovalItem }) {
+  const artifacts = useComponentEnabled('contextartifacts');
+  const folder = artifacts && revisions(item).some(r => r.question.options.some(o => o.demo && approvalUpload(o.demo)));
   return (
     <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 text-xs ${quiet}`}>
       <span className="inline-flex min-w-0 items-center gap-1.5"><Monitor size={14} className="shrink-0" />
@@ -36,6 +42,10 @@ function Scope({ item }: { item: ApprovalItem }) {
         <MessageSquare size={14} /> Session
       </Link>
       <LatestMessageLink id={item.id} title={item.question.title} />
+      {folder && <a href={approvalFolderLink({approval:item.id})} target="_blank" rel="noopener noreferrer"
+        className={link+' inline-flex min-h-9 items-center gap-1'}>
+        <FolderOpen size={14} aria-hidden /> Approval folder
+      </a>}
       <details className="group open:w-full">
         <summary className="w-fit cursor-pointer font-medium hover:underline">Request details</summary>
         <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-md bg-slate-50 p-3 dark:bg-slate-950">
@@ -94,69 +104,109 @@ function Option({ option, recommended }: { option: Question['options'][number]; 
   );
 }
 
-function Discussion({ item }: { item: ApprovalItem }) {
-  if (!item.history.length) return null;
-  return (
-    <details open={item.revision > 1 || !!item.clarification} className="text-sm">
-      <summary className="w-fit cursor-pointer font-medium">Discussion and history ({item.history.length})</summary>
-      <ol className="mt-3 space-y-4 border-l-2 border-slate-200 pl-3 dark:border-slate-700">
-        {item.history.map((entry, index) => <li key={index}>
-          <div className={`flex flex-wrap gap-x-2 gap-y-1 text-xs ${quiet}`}>
-            <strong className="capitalize">{entry.action.replaceAll('_', ' ')}</strong>
-            <span>{entry.actor}</span> · <span>Revision {entry.revision}</span> ·
-            <time dateTime={entry.at}>{formatTime(entry.at)}</time>
-          </div>
-          {entry.text && <p className="mt-1 whitespace-pre-wrap" dir="auto">{entry.text}</p>}
-          {entry.question && entry.revision !== item.revision && <details className="mt-1 space-y-2">
-            <summary className={`cursor-pointer ${link}`}>View revision {entry.revision}</summary>
-            <p className="font-semibold">{entry.question.title}</p>
-            <Brief question={entry.question} />
-            {entry.question.options.map(option => <div key={option.id} className="space-y-2">
-              <Option option={option} recommended={entry.question?.recommended_id === option.id} />
-              {option.demo && <DemoButton task={item.task_id} approval={item.id} pin={option.demo} label={option.label} />}
-            </div>)}
-          </details>}
-        </li>)}
-      </ol>
-    </details>
-  );
+function Clarifications({item, revision}: {item: ApprovalItem; revision: number}) {
+  const messages = exchanges(item, revision);
+  if (!messages.length) return null;
+  return <section aria-label="Clarifications" className="space-y-3 text-sm">
+    {messages.map(({question, answer, source, result}, index) =>
+      <div key={index} className="space-y-2 rounded-md bg-slate-50 p-3 dark:bg-slate-950">
+        <div>
+          <h3 className="font-medium">Your question · Revision {source}</h3>
+          <p className="whitespace-pre-wrap" dir="auto">{question}</p>
+        </div>
+        {answer && <div>
+          <h3 className="font-medium">Agent reply · Revision {result}</h3>
+          <p className="whitespace-pre-wrap" dir="auto">{answer}</p>
+        </div>}
+      </div>)}
+  </section>;
 }
 
-export function QuestionDetail({ item, busy, respond }: QuestionProps) {
-  const { id, revision, question, state, decision } = item;
+type Snapshot = ReturnType<typeof revisions>[number];
+
+function NewWaiter({id, snapshot}: {id: string; snapshot: Snapshot}) {
+  const [copied, setCopied] = useState(false);
+  const [manual, setManual] = useState(false);
+  const message = `Branch from revision ${snapshot.label} of this approval. Ask for a fresh decision in the same task ` +
+    `with source_id=${id} and source_revision=${snapshot.revision}. Do not reuse the earlier decision.`;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(message);
+      setCopied(true);
+    } catch { setManual(true); }
+  }
+  return <details className="space-y-2 text-sm">
+    <summary className={`w-fit cursor-pointer ${link}`}>Branch from revision {snapshot.label}</summary>
+    <p>Send this request to the agent. The original decision stays in history.</p>
+    <textarea readOnly aria-label="Branch request" value={message} className={input} rows={4}
+      onFocus={event => event.target.select()} />
+    <button type="button" className={secondary} onClick={copy}>{copied ? 'Copied' : 'Copy request'}</button>
+    {manual && !copied && <p role="status">Select and copy the request above.</p>}
+  </details>;
+}
+
+export function QuestionDetail(props: QuestionProps) {
+  const [selected, select] = useState<number | null>(null);
+  const options = revisions(props.item);
+  const snapshot = options.find(r => r.revision === selected) ?? options[0];
+  const {state, revision} = props.item;
+  return <RevisionDetail {...props} snapshot={snapshot} options={options}
+    key={`${revision}:${state}:${snapshot.revision}`}
+    select={next => select(next === revision ? null : next)} />;
+}
+
+function RevisionDetail({item, busy, respond, snapshot, options, select}: QuestionProps & {
+  snapshot: Snapshot; options: Snapshot[]; select: (revision: number) => void;
+}) {
+  const {id, revision, state} = item;
+  const {question} = snapshot;
+  const current = snapshot.revision === revision;
+  const decision = current ? item.decision : null;
+  const canBranch = state === 'open' && item.can_clarify && canBranchFrom(snapshot.label);
+  const complete = ['consumed', 'expired', 'cancelled', 'local'].includes(state);
   const [choice, setChoice] = useState('');
   const [reason, setReason] = useState('');
   const [clarification, setClarification] = useState('');
-  const [mode, setMode] = useState<'choose' | 'clarify' | 'local'>('choose');
-  const open = state === 'open';
+  const [mode, setMode] = useState<'choose' | 'clarify' | 'branch' | 'local'>('choose');
+  const open = current && state === 'open';
   const choose = open && mode === 'choose';
   const chosen = decision && question.options.find(option => option.id === decision.choice_id);
   return (
     <article aria-labelledby="question-title" className="min-w-0 space-y-5 p-4 [overflow-wrap:anywhere] sm:p-6">
       <header className="space-y-3">
         <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 text-xs ${quiet}`}>
-          <Status state={state} />
-          <span>Revision {revision}</span>
+          {current ? <Status state={state} /> : <span>Read only</span>}
+          <select aria-label="Revision" value={snapshot.revision} disabled={busy}
+            className={`${control} min-h-9 min-w-0 max-w-full font-medium`}
+            onChange={e => select(Number(e.target.value))}>
+            {options.map(r => <option key={r.revision} value={r.revision}>Revision {r.label}</option>)}
+          </select>
+          {snapshot.source && <span>Branched from revision {snapshot.source}</span>}
+          {!current && <button type="button" className={link} disabled={busy}
+            onClick={() => select(revision)}>View latest revision {options[0].label}</button>}
           {question.urgency === 'urgent' && <strong className="text-rose-700 dark:text-rose-300">Urgent</strong>}
-          <time className="inline-flex items-center gap-1 sm:ml-auto" dateTime={decision?.at ?? item.expires_at}>
+          {current && <time className="inline-flex items-center gap-1 sm:ml-auto" dateTime={decision?.at ?? item.expires_at}>
             <Clock3 size={14} /> {decision ? 'Decided' : state === 'expired' ? 'Expired' : 'Expiry'} {formatTime(decision?.at ?? item.expires_at)}
-          </time>
+          </time>}
         </div>
         <h2 id="question-title" dir="auto" className="text-xl font-semibold leading-tight tracking-tight sm:text-2xl">
           {question.title}
         </h2>
         <Scope item={item} />
       </header>
-      {!open && <div role="status" className="space-y-1 rounded-md bg-slate-100 p-3 text-sm dark:bg-slate-800">
+      {current && !open && <div role="status" className="space-y-1 rounded-md bg-slate-100 p-3 text-sm dark:bg-slate-800">
         {chosen && <p className="font-semibold">Decision · {chosen.label}</p>}
         <p>{unsupportedWait(item)
           ? `This agent cannot wait for remote decisions. Answer on ${item.device_id} in the original session.`
           : stateText[state]}</p>
         {decision?.reason && <p className="whitespace-pre-wrap">Reason · {decision.reason}</p>}
-        {item.clarification && <p className="whitespace-pre-wrap">Clarification · {item.clarification}</p>}
+        {item.clarification_source && item.clarification_source.revision !== revision &&
+          <button type="button" className={link} onClick={() => select(item.clarification_source!.revision)}>
+            View branch request on revision {item.clarification_source.label}
+          </button>}
       </div>}
       <Brief question={question} />
-      <Discussion item={item} />
+      <Clarifications item={item} revision={snapshot.revision} />
       {question.impact !== 'normal' && <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
         <TriangleAlert size={17} className="mt-0.5 shrink-0" />
         {question.impact === 'security' ? 'Security-sensitive' : 'Destructive'} decision. Individual review required.
@@ -165,7 +215,7 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
         <legend className="mb-1 w-full">
           <span className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold">{choose ? 'Choose one option' : 'Options'}</span>
-            <Uncertainty value={item.uncertainty} />
+            <Uncertainty value={current ? item.uncertainty : uncertainty(question.options)} />
           </span>
         </legend>
         {question.options.map(option => {
@@ -185,7 +235,8 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
           </div>;
         })}
       </fieldset>
-      {(open || item.can_local) && <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
+      {complete && canBranchFrom(snapshot.label) && <NewWaiter id={id} snapshot={snapshot} />}
+      {(open || canBranch || (current && item.can_local)) && <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
         {mode === 'choose' && <>
           {open && <label className="block text-sm font-medium">
             Reason <span className={`font-normal ${quiet}`}>(optional)</span>
@@ -200,20 +251,26 @@ export function QuestionDetail({ item, busy, respond }: QuestionProps) {
             {open && item.can_clarify && <button className={secondary} disabled={busy} onClick={() => setMode('clarify')}>
               <MessageCircleQuestion size={16} /> Ask for clarification
             </button>}
-            {item.can_local && <button className={`${secondary} sm:ml-auto`} disabled={busy}
+            {canBranch && <button className={secondary} disabled={busy} onClick={() => setMode('branch')}>
+              Branch from revision {snapshot.label}
+            </button>}
+            {current && item.can_local && <button className={`${secondary} sm:ml-auto`} disabled={busy}
               onClick={() => setMode('local')}>Decide locally</button>}
           </div>
         </>}
-        {mode === 'clarify' && <label className="block text-sm font-medium">
-          What should the agent clarify?
+        {(mode === 'clarify' || mode === 'branch') && <label className="block text-sm font-medium">
+          {mode === 'branch' ? `What should the agent change from revision ${snapshot.label}?` : 'What should the agent clarify?'}
           <textarea value={clarification} onChange={e => setClarification(e.target.value)} maxLength={2000}
             className={`mt-2 block ${input}`} rows={3} disabled={busy} />
         </label>}
         {mode === 'local' && <p className="text-sm">Close this remote request without selecting an option? Continue on the original device.</p>}
         {mode !== 'choose' && <div className="flex flex-wrap gap-2">
-          {mode === 'clarify'
+          {mode === 'clarify' || mode === 'branch'
             ? <button className={primary} disabled={busy || !clarification.trim() || !item.can_clarify}
-              onClick={() => respond({ action: 'clarify', id, revision, text: clarification.trim() })}>Send clarification request</button>
+              onClick={() => respond({ action: 'clarify', id, revision, text: clarification.trim(),
+                ...(mode === 'branch' && {source_revision: snapshot.revision}) })}>
+              {mode === 'branch' ? 'Request branch' : 'Send clarification request'}
+            </button>
             : <button className={primary} disabled={busy || !item.can_local}
               onClick={() => respond({ action: 'local', id, revision })}>Confirm local decision</button>}
           <button className={secondary} disabled={busy} onClick={() => setMode('choose')}>Cancel</button>
