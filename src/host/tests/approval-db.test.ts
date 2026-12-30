@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { postgresSuite, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { expectJson, expectStatus, jsonRequest, loginPair } from './route-request';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { ApprovalItem } from '../src/lib/approval/contract';
 import { htmlCases } from './approval-html-fixtures';
@@ -13,8 +13,7 @@ import {
   reviewCases, revisionCases, policyCases,
 } from './approval-fixtures';
 
-const database = isolatedPostgres('approval');
-describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (PostgreSQL)', () => {
+postgresSuite('approval', 'Approval inbox and bound local waiter (PostgreSQL)', database => {
   let db: TestSql;
   let lifecycle: typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let plugin: typeof import('../src/app/api/v1/plugin/approvals/route');
@@ -23,11 +22,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
   let owner: Browser, secondTab: Browser, stranger: Browser;
   const token = credential(), otherDevice = credential(), foreign = credential();
 
-  async function device(id: string, secret: string, user = 'owner') {
-    const hash = createHash('sha256').update(secret).digest('hex');
-    await db`INSERT INTO plugin_instances (id, owner_user_id, device_id, label, token_hash, desired_config, credential_expires_at)
-      VALUES (${id}, ${user}, ${id}, ${id}, ${hash}, '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}', now() + interval '1 day')`;
-  }
+  const device = (id: string, secret: string, user = 'owner') => seedSyncPlugin(db, id, user, id, id, secret);
 
   beforeAll(async () => {
     await database.create({
@@ -36,8 +31,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       PCP_APP_URL: 'https://pcp.test', PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'),
     });
     db = database.connect();
-    const env = {...process.env, PCP_ADMIN_TOKEN: randomBytes(32).toString('hex')};
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
+    database.deploy(randomBytes(32).toString('hex'));
     expect(await db`SELECT to_regclass('approval_questions') AS relation`).toMatchObject([{relation: 'approval_questions'}]);
     const {ensureDatabaseSchema} = await import('../src/lib/setup-schema');
     await ensureDatabaseSchema();
@@ -46,8 +40,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     expect(await db`SELECT component_preferences FROM users WHERE id='owner'`)
       .toMatchObject([{component_preferences: {}}]);
     const {createWebSession} = await import('../src/lib/web-session');
-    owner = await createWebSession('owner');
-    secondTab = await createWebSession('owner');
+    [owner, secondTab] = await loginPair(createWebSession, 'owner', 'owner');
     stranger = await createWebSession('other');
     await device('desktop', token);
     await device('tablet', otherDevice);
@@ -58,17 +51,14 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     plugin = await import('../src/app/api/v1/plugin/approvals/route');
   }, 30000);
 
-  afterAll(database.close);
-
   const submit = (body: object, auth: Auth = owner) => approvals.POST(request('approvals', auth, body));
   const inbox = (auth: Auth = owner) => approvals.GET(request('approvals', auth));
   const latest = (id: string, auth?: Auth) =>
     context.GET(request('approvals/' + id + '/context', auth), {params: {id}});
   async function timeline(p: Binding, auth: Auth = owner, query = '') {
     const {GET} = await import('../src/app/api/v1/sessions/[id]/stats/route');
-    const res = await GET(request('sessions/' + p.session_id + '/stats' + query, auth), {params: {id: p.session_id}});
-    expect(res.headers.get('cache-control')).toBe('private, no-store');
-    return success(Promise.resolve(res));
+    const req = request('sessions/' + p.session_id + '/stats' + query, auth);
+    return expectJson(GET(req, {params: {id: p.session_id}}), 200, 'private, no-store');
   }
   const span = (item: ApprovalItem, i = 0) => ({
     start_ms: Date.parse(item.history[i].at), end_ms: Date.parse(item.history[i + 1].at),
@@ -83,8 +73,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
 
   async function setApproval(enabled: boolean, browser = owner) {
     const components = await import('../src/app/api/v1/components/route');
-    const {url, headers} = request('components', browser);
-    const patch = new NextRequest(url, {method: 'PATCH', headers, body: JSON.stringify({id: 'contextapproval', enabled})});
+    const patch = jsonRequest('/api/v1/components', 'PATCH', browser, {id: 'contextapproval', enabled});
     return success(components.PATCH(patch));
   }
 
@@ -100,8 +89,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const read = (auth?: Auth) => GET(request('plugin/capabilities', auth));
     const before = await db`SELECT count(*) FROM approval_questions`;
     for (const auth of [undefined, owner, credential()]) {
-      const denied = await read(auth);
-      expect(denied.status).toBe(401);
+      const denied = await expectStatus(read(auth), 401);
       expect(denied.headers.get('cache-control')).toContain('no-store');
     }
     const result = await read(token);
@@ -128,7 +116,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":true}'::jsonb, client_type='manual' WHERE id='limited'`;
     expect(await flags(limited)).toBe(false);
     await db`UPDATE plugin_instances SET revoked = true WHERE id='limited'`;
-    expect((await read(limited)).status).toBe(401);
+    await expectStatus(read(limited), 401);
     expect(await db`SELECT count(*) FROM approval_questions`).toEqual(before);
   });
 
@@ -143,9 +131,8 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     expect((await item(poll(p))).question.options).toEqual(options);
     for (const [scope, reference] of [[other,demo],[binding,{...demo, version:2}],[binding,{...demo, asset_id:randomUUID()}]] as const) {
       const prompt = newPrompt(scope);
-      const res = await agent(body(prompt,{options:[{...options[0],demo:reference}, options[1]]}));
-      expect(res.status).toBe(409);
-      expect(await res.json()).toMatchObject({code:'DEMO_UNAVAILABLE'});
+      const create = body(prompt, {options: [{...options[0], demo: reference}, options[1]]});
+      expect(await expectJson(agent(create), 409)).toMatchObject({code:'DEMO_UNAVAILABLE'});
       expect(await db`SELECT id FROM approval_questions WHERE id=${prompt.id}`).toHaveLength(0);
     }
     await item(agent({...p,action:'cancel',revision:1}));
@@ -181,12 +168,12 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
 
   it('requires the right auth surface, CSRF and ordinary account ownership at every action', async () => {
     const p = await open(await bind());
-    expect((await approvals.GET(request('approvals'))).status).toBe(401);
-    expect((await inbox(token)).status).toBe(401);
-    expect((await submit(answer(p), token)).status).toBe(401);
-    expect((await submit(answer(p), {...owner, csrfValue: 'wrong'})).status).toBe(403);
-    expect((await poll(p, 1, owner)).status).toBe(401);
-    expect((await poll(p, 1, credential())).status).toBe(401);
+    await expectStatus(approvals.GET(request('approvals')), 401);
+    await expectStatus(inbox(token), 401);
+    await expectStatus(submit(answer(p), token), 401);
+    await expectStatus(submit(answer(p), {...owner, csrfValue: 'wrong'}), 403);
+    await expectStatus(poll(p, 1, owner), 401);
+    await expectStatus(poll(p, 1, credential()), 401);
     expect(await items(stranger)).toHaveLength(0);
     expect([403, 404]).toContain((await submit(answer(p), stranger)).status);
     const owned = await items();
@@ -198,9 +185,9 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     await db`UPDATE users SET is_admin = true WHERE id = 'other'`;
     try {
       expect(await items(stranger)).toHaveLength(0);
-      expect((await submit(answer(p), stranger)).status).toBe(404);
+      await expectStatus(submit(answer(p), stranger), 404);
     } finally { await db`UPDATE users SET is_admin = false WHERE id = 'other'`; }
-    expect((await submit(answer(p, 'missing'))).status).toBe(400);
+    await expectStatus(submit(answer(p, 'missing')), 400);
     expect((await item(poll(p))).decision).toBeNull();
   });
 
@@ -210,9 +197,9 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const history = (page = 1, auth: Auth = owner) => GET(request(
       'tasks/' + key.task_id + '/approvals?page=' + page, auth), { params: {id: key.task_id} });
     type Page = {items: {id: string; answer: string | null}[]; page: number; has_more: boolean};
-    expect((await history(0)).status).toBe(400);
-    expect((await history(1, token)).status).toBe(401);
-    expect((await history(1, stranger)).status).toBe(404);
+    await expectStatus(history(0), 400);
+    await expectStatus(history(1, token), 401);
+    await expectStatus(history(1, stranger), 404);
     expect(await success(history())).toEqual({items: [], page: 1, has_more: false});
     const first = await open(key), last = await open(key);
     for (let i = 0; i < 4; i++) await open(key);
@@ -234,12 +221,12 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     expect(two.items).toHaveLength(1);
     expect(new Set([...one.items, ...two.items].map(row => row.id)).size).toBe(6);
     await db`UPDATE users SET is_admin=true WHERE id='other'`;
-    try { expect((await history(1, stranger)).status).toBe(404); }
+    try { await expectStatus(history(1, stranger), 404); }
     finally { await db`UPDATE users SET is_admin=false WHERE id='other'`; }
     await db`UPDATE sessions SET archived=true WHERE id=${key.session_id}`;
     expect(await success(history())).toEqual({items: [], page: 1, has_more: false});
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
-    try { expect((await history()).status).toBe(503); }
+    try { await expectStatus(history(), 503); }
     finally { vi.stubEnv('PCP_APPROVAL_ENABLED', 'true'); }
   });
 
@@ -272,19 +259,16 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     expect(JSON.stringify(await items())).not.toContain('Most recent recorded message');
     expect(JSON.stringify(await item(poll(p)))).not.toContain('Most recent recorded message');
     await db`UPDATE sessions SET task_id = ${other.task_id} WHERE id = ${p.session_id}`;
-    expect((await latest(p.id, owner)).status).toBe(404);
+    await expectStatus(latest(p.id, owner), 404);
   });
 
   it('hides context from non-owners, agent credentials, invalid IDs and signed-out browsers', async () => {
     const p = await open(await bind());
     for (const auth of [undefined, token, credential(), {...owner, sessionValue: 'expired'}]) {
-      const denied = await latest(p.id, auth);
-      expect(denied.status).toBe(401);
+      const denied = await expectStatus(latest(p.id, auth), 401);
       expect(denied.headers.get('cache-control')).toBe('private, no-store');
     }
-    const missing = await latest(randomUUID(), owner);
-    expect(missing.status).toBe(404);
-    const hidden = await missing.json();
+    const hidden = await expectJson(latest(randomUUID(), owner), 404);
     expect(await (await latest('invalid', owner)).json()).toEqual(hidden);
     expect(await (await latest(p.id, stranger)).json()).toEqual(hidden);
     await db`UPDATE users SET is_admin = true WHERE id = 'other'`;
@@ -313,8 +297,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       }, {highWaterMark: 0});
       const {url, headers} = request('approvals', browser);
       const init = {method: 'POST', headers, body: stream, duplex: 'half'};
-      const res = await approvals.POST(new NextRequest(url, init));
-      expect(res.status, change).toBe(change === 'csrf' ? 403 : 401);
+      await expectStatus(approvals.POST(new NextRequest(url, init)), change === 'csrf' ? 403 : 401, change);
     }
     expect(await item(poll(p))).toMatchObject({state: 'open', decision: null});
   });
@@ -326,15 +309,15 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     try {
       await db`UPDATE users SET groups_json = '["reviewers"]' WHERE id = 'owner'`;
       expect((await items()).filter(row => row.session_id === key.session_id)).toHaveLength(2);
-      expect((await latest(closed.id, owner)).status).toBe(200);
+      await expectStatus(latest(closed.id, owner), 200);
       const preview = await previewFor(active);
       expect(preview.eligible).toHaveLength(1);
       await db`UPDATE users SET groups_json = '[]' WHERE id = 'owner'`;
       expect(await items()).toEqual([]);
-      expect((await latest(active.id, owner)).status).toBe(404);
-      expect((await latest(closed.id, owner)).status).toBe(404);
-      expect((await poll(active)).status).toBe(401);
-      expect((await submit(answer(active))).status).toBe(404);
+      await expectStatus(latest(active.id, owner), 404);
+      await expectStatus(latest(closed.id, owner), 404);
+      await expectStatus(poll(active), 401);
+      await expectStatus(submit(answer(active)), 404);
       expect(await success(submit(confirmation(preview))))
         .toMatchObject({accepted: [], skipped: [{id: active.id}]});
       await db`UPDATE users SET is_admin = true WHERE id = 'owner'`;
@@ -361,7 +344,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       'over 24 hours': {expires_at: new Date(Date.now() + 25 * 3600000).toISOString()},
     };
     for (const [name, patch] of Object.entries(invalid)) {
-      expect((await agent({...create, ...patch})).status, 'Invalid fixture accepted: approvals / ' + name).toBe(400);
+      await expectStatus(agent({...create, ...patch}), 400, 'Invalid fixture accepted: approvals / ' + name);
     }
     for (const patch of [{native_id: another.native_id}, {run_id: another.run_id},
       {session_id: another.session_id}, {task_id: another.task_id}]) {
@@ -373,8 +356,8 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const created = await item(agent(create));
     expect(created).toMatchObject({...p, revision: 1, state: 'open', decision: null});
     expect(created.question.title).toBe(create.question.title);
-    expect((await submit({...answer(p), reason: 'Unusable\0reason'})).status).toBe(400);
-    expect((await submit(clarify(p, 'Unusable\0clarification'))).status).toBe(400);
+    await expectStatus(submit({...answer(p), reason: 'Unusable\0reason'}), 400);
+    await expectStatus(submit(clarify(p, 'Unusable\0clarification')), 400);
     for (const auth of [otherDevice, foreign]) expect([403, 404, 409]).toContain((await poll(p, 1, auth)).status);
     expect([403, 404, 409]).toContain((await poll({...another, id: p.id})).status);
     expect(await db`SELECT count(*)::int AS total FROM sessions`).toEqual(before);
@@ -384,18 +367,17 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const p = newPrompt(await bind());
     const secret = credential(), header = 'Bearer ' + randomBytes(20).toString('hex');
     for (const create of [body(p, {context: secret}), body(p, {evidence: [header]})]) {
-      const response = await agent(create);
-      expect(response.status).toBe(400);
+      const response = await expectStatus(agent(create), 400);
       const error = await response.text();
       expect(error).not.toContain(secret);
       expect(error).not.toContain(header);
     }
     expect(await db`SELECT id FROM approval_questions WHERE id = ${p.id}`).toHaveLength(0);
     await item(agent(body(p)));
-    expect((await submit({...answer(p), reason: header})).status).toBe(400);
-    expect((await submit(clarify(p, secret))).status).toBe(400);
+    await expectStatus(submit({...answer(p), reason: header}), 400);
+    await expectStatus(submit(clarify(p, secret)), 400);
     const pending = await item(submit(clarify(p, 'What is the query budget?')));
-    expect((await agent({...p, revision: 1, action: 'revise', question, response: secret})).status).toBe(400);
+    await expectStatus(agent({...p, revision: 1, action: 'revise', question, response: secret}), 400);
     expect(await item(poll(p))).toEqual(pending);
   });
 
@@ -404,12 +386,12 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const create = body(p);
     const invalid = [[undefined, 1], [null, 1], [0, 0], [0.75, 0.1], [-0.2, 1.2], ['0.5', 0.5]];
     const bad = invalid.map(pair => ({...question, options: question.options.map((o,i) => ({...o, confidence: pair[i]}))}));
-    for (const q of bad) expect((await agent({...create, question: q})).status).toBe(400);
+    for (const q of bad) await expectStatus(agent({...create, question: q}), 400);
     expect((await items()).some(row => row.id === p.id)).toBe(false);
     await item(agent(create));
     const pending = await item(submit(clarify(p, 'Clarify the recommendation')));
     for (const q of bad) {
-      expect((await agent({...p, action: 'revise', revision: 1, response: 'New estimates', question: q})).status).toBe(400);
+      await expectStatus(agent({...p, action: 'revise', revision: 1, response: 'New estimates', question: q}), 400);
     }
     expect(await item(poll(p))).toEqual(pending);
   });
@@ -419,7 +401,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const create = body(p);
     const responses = await concurrentRetries(create);
     expect(responses[0]).toEqual(responses[1]);
-    expect((await agent({...create, question: {...question, title: 'Different question'}})).status).toBe(409);
+    await expectStatus(agent({...create, question: {...question, title: 'Different question'}}), 409);
     const unknown = await open(key);
     // Simulate a pre-enforcement row without allowing a new unscored write.
     await db`UPDATE approval_questions SET question = question #- '{options,0,confidence}' WHERE id = ${unknown.id}`;
@@ -438,7 +420,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const pending = await item(submit(clarify(p, text)));
     expect(pending).toMatchObject({state: 'clarification', clarification: text, decision: null});
     expect(await item(poll(p))).toMatchObject({state: 'clarification', clarification: text, decision: null});
-    expect((await submit(answer(p))).status).toBe(409);
+    await expectStatus(submit(answer(p)), 409);
     const revised = {...question, how: response, recommended_id: 'index'};
     const update = {...p, revision: 1, action: 'revise', question: revised, response};
     const next = await item(agent(update));
@@ -448,9 +430,9 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       expect.objectContaining({revision: 1, question: expect.objectContaining({how: question.how})}),
       expect.objectContaining({text}), expect.objectContaining({text: response}),
     ]));
-    expect((await submit(answer(p))).status).toBe(409);
-    expect((await agent({...update, response: 'Stale correction'})).status).toBe(409);
-    expect((await poll(p)).status).toBe(409);
+    await expectStatus(submit(answer(p)), 409);
+    await expectStatus(agent({...update, response: 'Stale correction'}), 409);
+    await expectStatus(poll(p), 409);
     expect(await item(submit(answer(p, 'index', 2)))).toMatchObject({revision: 2, decision: {choice_id: 'index'}});
   });
 
@@ -527,9 +509,8 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       expect(await timeline(p, stranger)).toEqual(empty);
       vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'withdrawn');
       const stats = await import('../src/app/api/v1/sessions/[id]/stats/route');
-      const denied = await stats.GET(request('sessions/'+p.session_id+'/stats', owner), {params:{id:p.session_id}});
-      expect(denied.status).toBe(403);
-      expect(await denied.json()).not.toHaveProperty('events');
+      const req = request('sessions/'+p.session_id+'/stats', owner);
+      expect(await expectJson(stats.GET(req, {params: {id: p.session_id}}), 403)).not.toHaveProperty('events');
       expect(await decisionWaitsBySession(identity, cookie, ids)).toEqual(new Map());
       vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
       vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
@@ -563,19 +544,19 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     expect(answered).toMatchObject({state: 'answered', decision: {choice_id: winner, reason: answer(p).reason}});
     const consume = claimRequest(p, answered.decision!.id);
     const ack = {...consume, action: 'ack'};
-    expect((await agent(ack)).status).toBe(409);
-    expect((await agent({...consume, decision_id: randomUUID()})).status).toBe(409);
+    await expectStatus(agent(ack), 409);
+    await expectStatus(agent({...consume, decision_id: randomUUID()}), 409);
     expect([403, 404, 409]).toContain((await agent(consume, otherDevice)).status);
     expect([403, 404, 409]).toContain((await agent({...consume, run_id: randomUUID()})).status);
     const claim = await item(agent(consume));
     expect(claim).toMatchObject({state: 'claimed', decision: answered.decision});
     expect(await item(agent(consume))).toEqual(claim);
-    expect((await agent({...ack, decision_id: randomUUID()})).status).toBe(409);
+    await expectStatus(agent({...ack, decision_id: randomUUID()}), 409);
     const receipt = await item(agent(ack));
     expect(receipt).toMatchObject({state: 'consumed', decision: answered.decision});
     expect(await item(agent(ack))).toEqual(receipt);
-    expect((await agent(consume)).status).toBe(409);
-    expect((await submit(answer(p))).status).toBe(409);
+    await expectStatus(agent(consume), 409);
+    await expectStatus(submit(answer(p)), 409);
     expect((await items()).find(q => q.id === p.id)).toEqual(receipt);
     expect(await db`SELECT id FROM messages WHERE session_id = ${p.session_id}`).toHaveLength(0);
   });
@@ -589,10 +570,10 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     expect(final.decision?.choice_id ?? null).toBe(local.ok ? null : 'bounded');
     const unsupported = newPrompt(key);
     expect(await item(agent({...body(unsupported), capabilities: []}))).toMatchObject({state: 'local', decision: null});
-    expect((await submit(answer(unsupported))).status).toBe(409);
+    await expectStatus(submit(answer(unsupported)), 409);
     const basic = newPrompt(key);
     expect(await item(agent({...body(basic), capabilities: ['decision.wait.v1']}))).toMatchObject({can_clarify: false});
-    expect((await submit(clarify(basic, 'Can you explain?'))).status).toBe(409);
+    await expectStatus(submit(clarify(basic, 'Can you explain?')), 409);
   });
 
   reviewCases(workflow);
@@ -605,7 +586,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       SELECT 'desktop', id, 'upload', external_key FROM sessions WHERE id = ${p.session_id}`;
     expect(await timeline(p)).not.toHaveProperty('decision_waits');
     const consume = claimRequest(p, decision.id);
-    expect((await agent(consume)).status).toBe(403);
+    await expectStatus(agent(consume), 403);
     expect((await items()).find(row => row.id === p.id)?.state).toBe('cancelled');
   });
 
@@ -615,10 +596,10 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const decision = (await item(submit(answer(p)))).decision!;
     await db`UPDATE session_writer_locks SET expires_at = clock_timestamp() - interval '1 minute' WHERE session_id = ${p.session_id}`;
     expect((await items()).find(row => row.id === q.id)?.state).toBe('offline');
-    expect((await poll(p)).status).toBe(409);
-    expect((await submit(answer(q))).status).toBe(409);
+    await expectStatus(poll(p), 409);
+    await expectStatus(submit(answer(q)), 409);
     const successor = {native_id: p.native_id, run_id: randomUUID()};
-    expect((await lifecycle.POST(request('plugin/lifecycle', token, {...successor, action: 'start'}))).status).toBe(200);
+    await expectStatus(lifecycle.POST(request('plugin/lifecycle', token, {...successor, action: 'start'})), 200);
     for (const run_id of [p.run_id, successor.run_id]) {
       const result = await agent({...claimRequest(p, decision.id), run_id});
       expect([403, 404, 409]).toContain(result.status);
@@ -644,8 +625,8 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
       if (id === 'paused') {
         await db`UPDATE plugin_instances SET desired_config = desired_config || '{"sync_enabled":true}' WHERE id = ${id}`;
         expect((await item(poll(p, 1, secret))).state).toBe('cancelled');
-        expect((await agent(claimRequest(p, decision.id), secret)).status).toBe(409);
-        expect((await submit(answer(q))).status).toBe(409);
+        await expectStatus(agent(claimRequest(p, decision.id), secret), 409);
+        await expectStatus(submit(answer(q)), 409);
       }
     }
   });
@@ -658,7 +639,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const row = await item(poll(p));
     expect(row.state).toBe('cancelled');
     expect(row.history.filter(event => event.action === 'cancelled')).toHaveLength(1);
-    expect((await submit(answer(p))).status).toBe(409);
+    await expectStatus(submit(answer(p)), 409);
   });
 
   it('returns unanswered waits to the original device on owner opt-out and never revives them', async () => {
@@ -671,14 +652,14 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     await setApproval(false);
     try {
       expect(await success(inbox(secondTab))).toMatchObject({items: [], component: {enabled: false, fallback: 'local'}});
-      expect((await latest(pending.id, owner)).status).toBe(503);
+      await expectStatus(latest(pending.id, owner), 503);
       const history = await import('../src/app/api/v1/tasks/[id]/approvals/route');
-      expect((await history.GET(request('tasks/' + pending.task_id + '/approvals', owner),
-        {params: {id: pending.task_id}})).status).toBe(503);
-      expect((await submit(answer(pending), secondTab)).status).toBe(503);
-      expect((await submit(reviewRequest(pending))).status).toBe(503);
-      expect((await agent(body(candidate))).status).toBe(503);
-      expect((await agent({...clarifying, revision: 1, action: 'revise', question, response: 'Use a fixed limit.'})).status).toBe(503);
+      await expectStatus(history.GET(request('tasks/' + pending.task_id + '/approvals', owner),
+        {params: {id: pending.task_id}}), 503);
+      await expectStatus(submit(answer(pending), secondTab), 503);
+      await expectStatus(submit(reviewRequest(pending)), 503);
+      await expectStatus(agent(body(candidate)), 503);
+      await expectStatus(agent({...clarifying, revision: 1, action: 'revise', question, response: 'Use a fixed limit.'}), 503);
       expect(await db`SELECT 1 FROM approval_questions WHERE id=${candidate.id}`).toHaveLength(0);
       expect((await item(poll(elsewhere, 1, foreign))).state).toBe('open');
       for (const p of [pending, clarifying]) {
@@ -690,8 +671,8 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     } finally { await setApproval(true); }
     expect((await item(poll(pending))).history.filter(e => e.action === 'local')).toHaveLength(1);
     expect((await item(poll(clarifying))).state).toBe('local');
-    expect((await submit(answer(pending))).status).toBe(409);
-    expect((await submit(confirmation(preview))).status).toBe(409);
+    await expectStatus(submit(answer(pending)), 409);
+    await expectStatus(submit(confirmation(preview)), 409);
     expect(await item(agent(body(candidate)))).toMatchObject({state: 'open', decision: null});
   });
 
@@ -709,7 +690,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     try {
       const ack = {...claim, action: 'ack'};
       expect([403, 404, 409]).toContain((await agent(ack, otherDevice)).status);
-      expect((await agent({...ack, decision_id: randomUUID()})).status).toBe(409);
+      await expectStatus(agent({...ack, decision_id: randomUUID()}), 409);
       const acknowledged = await item(agent(ack));
       expect(acknowledged).toMatchObject({state: 'consumed', decision: first.decision});
       expect(await item(agent(ack))).toEqual(acknowledged);
@@ -736,15 +717,15 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'false');
     try {
       expect(await success(inbox())).toMatchObject({items: [], component: {enabled: false, fallback: 'local'}});
-      expect((await latest(p.id, owner)).status).toBe(503);
-      expect((await poll(p)).status).toBe(503);
-      expect((await submit(answer(p))).status).toBe(503);
+      await expectStatus(latest(p.id, owner), 503);
+      await expectStatus(poll(p), 503);
+      await expectStatus(submit(answer(p)), 503);
       const heartbeat = {native_id: p.native_id, run_id: p.run_id, action: 'heartbeat'};
-      expect((await lifecycle.POST(request('plugin/lifecycle', token, heartbeat))).status).toBe(200);
+      await expectStatus(lifecycle.POST(request('plugin/lifecycle', token, heartbeat)), 200);
     } finally { vi.stubEnv('PCP_APPROVAL_ENABLED', 'true'); }
     expect((await item(poll(p))).decision).toBeNull();
     expect(await item(agent({...p, action: 'cancel', revision: 1}))).toMatchObject({state: 'cancelled', decision: null});
-    expect((await submit(answer(p))).status).toBe(409);
+    await expectStatus(submit(answer(p)), 409);
   });
 
   it('replays migrations without changing a live decision, binding, account setting or recorded message', async () => {
@@ -752,7 +733,7 @@ describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (Postg
     const sync = await import('../src/app/api/v1/plugin/sync/route');
     const message = {external_id: 'fixture', role: 'assistant', content: 'Checking query limits.'};
     const batch = {native_id: key.native_id, run_id: key.run_id, fingerprint: 'a'.repeat(64), messages: [message]};
-    expect((await sync.POST(request('plugin/sync', token, batch))).status).toBe(200);
+    await expectStatus(sync.POST(request('plugin/sync', token, batch)), 200);
     const p = await open(key);
     const decision = await item(submit(answer(p)));
     const before = await db`SELECT id, ordinal, role, content FROM messages WHERE session_id = ${key.session_id}`;

@@ -1,28 +1,26 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, seedMemberAndAdmin, type TestSql } from './isolated-postgres';
+import { expectJson, loginPair, type Login } from './route-request';
+import { beforeAll, expect, it, vi } from 'vitest';
 
-const database = isolatedPostgres('bridges');
-type Browser = { sessionValue: string; csrfValue: string };
 const request = (reader_task_id: string, source_task_id: string) =>
   ({ action:'request', id:randomUUID(), reader_task_id, source_task_id });
 const decide = (id: string, action = 'approve', revision = 1) => ({ action, id, revision });
 
-describe.skipIf(!database.enabled)('owner-approved task history bridges (isolated PostgreSQL)', () => {
+postgresSuite('bridges', 'owner-approved task history bridges (isolated PostgreSQL)', database => {
   const token = randomBytes(32).toString('hex');
   let sql: TestSql;
   let route: typeof import('../src/app/api/v1/task-bridges/route');
   let web: typeof import('../src/lib/web-session');
   let links: typeof import('../src/lib/task-bridges');
-  let owner: Browser, admin: Browser;
+  let owner: Login, admin: Login;
 
   beforeAll(async () => {
     sql = await database.migrate({
       PCP_APPROVAL_ENABLED: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
     });
-    await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
-      ('owner','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
+    await seedMemberAndAdmin(sql, 'owner', 'other');
     await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
       SELECT id,account,id,id,md5(id),'{"schema_version":1,"sync_enabled":true,"poll_seconds":60}',now()+interval '1 hour'
       FROM (VALUES ('owner-device','owner'),('other-device','other'),('alternate','owner'),
@@ -30,13 +28,10 @@ describe.skipIf(!database.enabled)('owner-approved task history bridges (isolate
     web = await import('../src/lib/web-session');
     route = await import('../src/app/api/v1/task-bridges/route');
     links = await import('../src/lib/task-bridges');
-    owner = await web.createWebSession('owner');
-    admin = await web.createWebSession('other');
+    [owner, admin] = await loginPair(web.createWebSession, 'owner', 'other');
   }, 30000);
 
-  afterAll(database.close);
-
-  async function send(auth: Browser | 'admin' | null, body?: unknown, status = 200, query = '') {
+  async function send(auth: Login | 'admin' | null, body?: unknown, status = 200, query = '') {
     const headers: Record<string,string> = {};
     if (auth === 'admin') headers.authorization = 'Bearer ' + token;
     else if (auth) {
@@ -44,12 +39,9 @@ describe.skipIf(!database.enabled)('owner-approved task history bridges (isolate
       headers[web.CSRF_HEADER] = auth.csrfValue;
     }
     const method = body === undefined ? 'GET' : 'POST';
-    const res = await route[method](new NextRequest('https://pcp.test/api/v1/task-bridges' + query,
-      {method, headers, body:typeof body === 'string' ? body : JSON.stringify(body)}));
-    const data = await res.json();
-    expect(res.status, data.code).toBe(status);
-    expect(res.headers.get('cache-control')).toBe('private, no-store');
-    return data;
+    const req = new NextRequest('https://pcp.test/api/v1/task-bridges' + query,
+      {method, headers, body: typeof body === 'string' ? body : JSON.stringify(body)});
+    return expectJson(route[method](req), status, 'private, no-store');
   }
 
   async function pair(prefix: string) {

@@ -1,11 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import type { TestSql } from './isolated-postgres';
-import { NextRequest } from 'next/server';
+import { expectJson, expectStatus, jsonRequest, type Login } from './route-request';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { ApprovalItem, AutoPolicy, Question } from '../src/lib/approval/contract';
 
-export type Browser = {sessionValue: string; csrfValue: string};
+export type Browser = Login;
 export type Auth = Browser | string;
 export type Binding = {native_id: string; run_id: string; session_id: string; task_id: string};
 export type Prompt = Binding & {id: string};
@@ -29,23 +29,10 @@ export const answer = (p: Prompt, choice_id = 'bounded', revision = 1) => ({
 });
 
 export function request(path: string, auth?: Auth, body?: object) {
-  const headers: Record<string, string> = {'content-type': 'application/json'};
-  if (typeof auth === 'string') headers.authorization = `Bearer ${auth}`;
-  else if (auth) {
-    headers.cookie = `__Host-pcp_session=${auth.sessionValue}`;
-    headers['x-pcp-csrf'] = auth.csrfValue;
-  }
-  return new NextRequest('https://pcp.test/api/v1/' + path, {
-    method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body),
-  });
+  return jsonRequest('/api/v1/' + path, body ? 'POST' : 'GET', auth, body);
 }
 
-export async function success<T>(result: Promise<Response>): Promise<T> {
-  const res = await result;
-  const body = await res.json();
-  expect(res.status, body.code).toBe(200);
-  return body;
-}
+export const success = <T>(result: Promise<Response>): Promise<T> => expectJson(result);
 
 export const newPrompt = (binding: Binding): Prompt => ({...binding, id: randomUUID()});
 export const body = (p: Prompt, patch: Partial<Question> = {}) => ({
@@ -105,8 +92,8 @@ export function revisionCases({
 
   it('branches from the selected snapshot, then continues its lane without changing the API revision', async () => {
     const p = await open(await bind());
-    expect((await ask(p,1,2)).status).toBe(409);
-    expect((await ask(p,1,0)).status).toBe(400);
+    await expectStatus(ask(p,1,2), 409);
+    await expectStatus(ask(p,1,0), 400);
     await item(ask(p,1));
     expect(await item(revise(p,1))).toMatchObject({revision:2, revision_label:'2'});
     await item(ask(p,2,2));
@@ -116,8 +103,8 @@ export function revisionCases({
     const first = await item(revise(p,2));
     expect(first).toMatchObject({state:'open',revision:3,revision_label:'2.1',decision:null});
     expect(await item(revise(p,2))).toEqual(first);
-    expect((await ask(p,2,2)).status).toBe(409);
-    expect((await submit({...answer(p,'index',3), source_revision:2})).status).toBe(400);
+    await expectStatus(ask(p,2,2), 409);
+    await expectStatus(submit({...answer(p,'index',3), source_revision:2}), 400);
     await item(ask(p,3));
     expect(await item(revise(p,3))).toMatchObject({revision:4,revision_label:'2.2'});
     const back = await item(ask(p,4,3));
@@ -127,7 +114,7 @@ export function revisionCases({
     expect(nested).toMatchObject({revision:5, revision_label:'2.1.1', decision:null});
     expect(nested.history.slice(0, first.history.length)).toEqual(first.history);
     expect(nested.clarification_source).toBeUndefined();
-    expect((await submit(answer(p,'index',3))).status).toBe(409);
+    await expectStatus(submit(answer(p,'index',3)), 409);
     await item(ask(p,5,2));
     expect(await item(revise(p,5))).toMatchObject({revision:6, revision_label:'2.3'});
     expect(await item(submit(answer(p,'index',6)))).toMatchObject({decision:{choice_id:'index'}});
@@ -137,27 +124,27 @@ export function revisionCases({
     const writer = await bind();
     const p = await open(writer,{title:'Private old prompt'});
     const one = branch(writer,p,1);
-    expect((await agent(one)).status).toBe(409);
+    await expectStatus(agent(one), 409);
     const saved = await item(submit(answer(p)));
     const decision_id = saved.decision!.id;
     const delivery = claimRequest(p, decision_id);
-    expect((await agent(one)).status).toBe(409);
+    await expectStatus(agent(one), 409);
     await item(agent(delivery));
-    expect((await agent(one)).status).toBe(409);
+    await expectStatus(agent(one), 409);
     const closed = await item(agent({...delivery,action:'ack'}));
-    expect((await ask(p,1,1)).status).toBe(409);
-    expect((await agent({...one, source_revision:2})).status).toBe(409);
-    expect((await agent({...one, source_id:undefined})).status).toBe(400);
-    expect((await agent({...one, source_revision:undefined})).status).toBe(400);
-    expect((await agent({...one, id:p.id})).status).toBe(400);
-    expect((await agent({...one, capabilities:[]})).status).toBe(400);
+    await expectStatus(ask(p,1,1), 409);
+    await expectStatus(agent({...one, source_revision:2}), 409);
+    await expectStatus(agent({...one, source_id:undefined}), 400);
+    await expectStatus(agent({...one, source_revision:undefined}), 400);
+    await expectStatus(agent({...one, id:p.id}), 400);
+    await expectStatus(agent({...one, capabilities:[]}), 400);
     const [fresh,retry] = await concurrentRetries(one);
     expect(retry).toEqual(fresh);
     expect(fresh).toMatchObject({state:'open',revision:1,revision_label:'1.1',decision:null});
     expect(JSON.stringify(fresh)).not.toMatch(/Private old prompt|lineage/);
     expect(JSON.stringify(fresh)).not.toContain(p.id);
     const q = {...writer,id:fresh.id};
-    expect((await agent(claimRequest(q, decision_id))).status).toBe(409);
+    await expectStatus(agent(claimRequest(q, decision_id)), 409);
     const siblings = await Promise.all([item(agent(branch(writer,p,1))),item(agent(branch(writer,p,1)))]);
     expect(siblings.map(r=>r.revision_label).sort()).toEqual(['1.2','1.3']);
     await item(ask(q,1));
@@ -178,8 +165,8 @@ export function revisionCases({
     await clients().db`UPDATE session_writer_locks SET expires_at=clock_timestamp() WHERE session_id=${original.session_id}`;
     const state = async (id: string) => (await items()).find(q=>q.id===id)?.state;
     expect(await state(p.id)).toBe('offline');
-    expect((await agent(request)).status).toBe(409);
-    expect((await agent(branch(fresh,answered,1))).status).toBe(409);
+    await expectStatus(agent(request), 409);
+    await expectStatus(agent(branch(fresh,answered,1)), 409);
 
     await success(end(original));
     expect(await state(p.id)).toBe('cancelled');
@@ -191,21 +178,21 @@ export function revisionCases({
     const next = await item(agent(branch(fresh,answered,1)));
     expect(next).toMatchObject({state:'open',revision_label:'1.1',decision:null});
     expect(JSON.stringify(next)).not.toContain(decision.id);
-    expect((await agent(claimRequest({...fresh,id:next.id}, decision.id))).status).toBe(409);
-    expect((await submit(answer(p))).status).toBe(409);
+    await expectStatus(agent(claimRequest({...fresh,id:next.id}, decision.id)), 409);
+    await expectStatus(submit(answer(p)), 409);
   });
 
   it('checks the current source owner, task and session even on a recovered create', async () => {
     const p = await open(await bind());
     await item(agent({...p,action:'cancel',revision:1}));
     const writer = await bind(), outsider = await bind(foreign);
-    expect((await agent(branch(outsider,p,1),foreign)).status).toBe(409);
-    expect((await agent(branch(writer,p,1))).status).toBe(409);
+    await expectStatus(agent(branch(outsider,p,1),foreign), 409);
+    await expectStatus(agent(branch(writer,p,1)), 409);
     await attach(writer,p.task_id);
     const request = branch({...writer,task_id:p.task_id},p,1);
     expect(await item(agent(request))).toMatchObject({state:'open',revision_label:'1.1'});
     await clients().db`UPDATE sessions SET archived=true WHERE id=${p.session_id}`;
-    expect((await agent(request)).status).toBe(409);
+    await expectStatus(agent(request), 409);
   });
 }
 
@@ -229,8 +216,8 @@ export function reviewCases({clients, bind, open, agent, submit, item, items, po
 
     const late = await open(key);
     const confirm = confirmation(preview);
-    expect((await submit({...confirm, items: [...confirm.items, {...ref(late), choice_id: 'bounded'}]})).status).toBe(409);
-    expect((await submit({...confirm, items: confirm.items.map(row => ({...row, choice_id: 'index'}))})).status).toBe(409);
+    await expectStatus(submit({...confirm, items: [...confirm.items, {...ref(late), choice_id: 'bounded'}]}), 409);
+    await expectStatus(submit({...confirm, items: confirm.items.map(row => ({...row, choice_id: 'index'}))}), 409);
     expect([403, 404, 409]).toContain((await submit(confirm, stranger)).status);
     expect((await item(poll(normal))).decision).toBeNull();
 
@@ -240,7 +227,7 @@ export function reviewCases({clients, bind, open, agent, submit, item, items, po
     const result = await success<Reviewed>(submit(confirm));
     expect(result.accepted).toEqual([normal.id]);
     expect(result.skipped.map(s => s.id).sort()).toEqual([changed.id, expired.id].sort());
-    expect((await submit(confirm)).status).toBe(409);
+    await expectStatus(submit(confirm), 409);
     const rows = await items();
     const lookup = (p: Prompt) => rows.find(q => q.id === p.id);
     expect(lookup(normal)).toMatchObject({state: 'answered', decision: {choice_id: 'bounded'}});
@@ -248,16 +235,16 @@ export function reviewCases({clients, bind, open, agent, submit, item, items, po
     expect(lookup(expired)?.state).toBe('expired');
     expect(lookup(changed)?.revision).toBe(2);
     for (const p of [late, changed, restricted, security, none, pending, expired]) expect(lookup(p)?.decision).toBeNull();
-    expect((await submit(answer(expired))).status).toBe(409);
+    await expectStatus(submit(answer(expired)), 409);
   });
 
   it('rejects expired previews and duplicate item lists, and rechecks session authority at confirmation', async () => {
     const {db} = clients();
     const a = await open(await bind()), b = await open(await bind());
-    expect((await submit(reviewRequest(a, a))).status).toBe(400);
+    await expectStatus(submit(reviewRequest(a, a)), 400);
     const preview = await previewFor(a, b);
     await db`UPDATE approval_previews SET expires_at = now() - interval '1 minute' WHERE id = ${preview.preview_id}`;
-    expect((await submit(confirmation(preview))).status).toBe(409);
+    await expectStatus(submit(confirmation(preview)), 409);
     const next = await previewFor(a, b);
     await db`UPDATE sessions SET archived = true WHERE id = ${b.session_id}`;
     const confirmed = await success<Reviewed>(submit(confirmation(next)));
@@ -283,19 +270,17 @@ export function reviewCases({clients, bind, open, agent, submit, item, items, po
     const preview = await previewFor(original);
     expect(preview.eligible).toHaveLength(1);
     const session = await import('../src/app/api/v1/sessions/[id]/route');
-    const source = request('sessions/' + original.session_id, owner);
-    const deletion = new NextRequest(source.url, {method: 'DELETE', headers: source.headers});
-    expect((await session.DELETE(deletion, {params: {id: original.session_id}})).status).toBe(200);
+    const deletion = jsonRequest('/api/v1/sessions/' + original.session_id, 'DELETE', owner);
+    await expectStatus(session.DELETE(deletion, {params: {id: original.session_id}}), 200);
     expect(await db`SELECT id FROM approval_questions WHERE id=${original.id}`).toHaveLength(0);
     expect(await db`SELECT 1 FROM approval_request_ids WHERE id_hash=sha256(uuid_send(${original.id}::uuid))`).toHaveLength(1);
 
     const binding = await bind();
     const replacement = {title: 'Apply a different default to a different task?'};
-    const collision = await agent(body({...binding, id: original.id.toUpperCase()}, replacement));
-    expect(collision.status).toBe(403);
-    expect((await collision.json()).code).toBe('NOT_BOUND_TO_WAITER');
+    const collision = agent(body({...binding, id: original.id.toUpperCase()}, replacement));
+    expect((await expectJson(collision, 403)).code).toBe('NOT_BOUND_TO_WAITER');
     const fresh = await open(binding, replacement);
-    expect((await submit(answer(original), secondTab)).status).toBe(404);
+    await expectStatus(submit(answer(original), secondTab), 404);
     const result = await success<Reviewed>(submit(confirmation(preview)));
     expect(result.accepted).toEqual([]);
     expect(result.skipped.map(entry => entry.id)).toEqual([original.id]);
@@ -336,14 +321,14 @@ export function policyCases({
     expect(await policy(stranger)).toEqual(defaults);
     const {createWebSession}=await import('../src/lib/web-session');
     const recovery=await createWebSession('owner',new Date(),{method:'recovery'});
-    expect((await change(0,true,.5,recovery)).status).toBe(403);
-    expect((await change(0,true,.5,{...owner,csrfValue:'other'})).status).toBe(403);
-    expect((await change(0,true,.5,token)).status).toBe(401);
-    expect((await change(0,true,.0001)).status).toBe(400);
-    expect((await submit({action:'set_auto_approval',...defaults,owner_id:'other'})).status).toBe(400);
+    await expectStatus(change(0,true,.5,recovery), 403);
+    await expectStatus(change(0,true,.5,{...owner,csrfValue:'other'}), 403);
+    await expectStatus(change(0,true,.5,token), 401);
+    await expectStatus(change(0,true,.0001), 400);
+    await expectStatus(submit({action:'set_auto_approval',...defaults,owner_id:'other'}), 400);
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','blocked');
     try {
-      expect((await change(0,true)).status).toBe(403);
+      await expectStatus(change(0,true), 403);
       expect(await policy()).toBeUndefined();
     } finally {vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','');}
     expect(await policy()).toEqual(defaults);
@@ -387,7 +372,7 @@ export function policyCases({
       expect(first.history.map(row=>row.action)).toEqual(['create','auto_answer']);
       expect(first.history[1]).toMatchObject({actor:'policy:owner',revision:1,text:'bounded',auto_approval:snapshot});
       expect(first.history[1].at).toBe(first.decision!.at);
-      expect((await submit(answer(p,'index'))).status).toBe(409);
+      await expectStatus(submit(answer(p,'index')), 409);
       expect(await db`SELECT 1 FROM notification_inbox WHERE object_id=${p.id}`).toHaveLength(0);
       expect(await db`SELECT 1 FROM notification_deliveries WHERE object_id=${p.id}`).toHaveLength(0);
       const {GET}=await import('../src/app/api/v1/tasks/[id]/approvals/route');
@@ -433,7 +418,7 @@ export function policyCases({
       const preview=await previewFor(...restricted);
       expect(preview.eligible).toEqual([]);
       const text=restricted[4];
-      expect((await submit({...answer(text),reason:' '})).status).toBe(400);
+      await expectStatus(submit({...answer(text),reason:' '}), 400);
       expect((await item(poll(text))).decision).toBeNull();
       const handled=await item(submit(answer(text)));
       expect(handled.history.at(-1)).toMatchObject({action:'answer',actor:'user:owner'});
@@ -455,12 +440,12 @@ export function policyCases({
         decision:{choice_id:'bounded',auto_approval:{...setting,uncertainty:.45}}});
       expect(saved.history.map(event=>event.action)).toEqual(['create','clarify','revise','auto_answer']);
       expect(saved.history.at(-1)?.revision).toBe(2);
-      expect((await agent({...revise,response:'Changed'})).status).toBe(409);
+      await expectStatus(agent({...revise,response:'Changed'}), 409);
       expect(await item(poll(p,2))).toEqual(saved);
       await setApproval(false);
       try {
-        expect((await change(setting.version,true)).status).toBe(503);
-        expect((await agent(body(newPrompt(p)))).status).toBe(503);
+        await expectStatus(change(setting.version,true), 503);
+        await expectStatus(agent(body(newPrompt(p))), 503);
         expect(await item(poll(p,2))).toEqual(saved);
       } finally {await setApproval(true);}
     } finally {await toggle(false);}
