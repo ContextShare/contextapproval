@@ -1,33 +1,41 @@
 import { isDeepStrictEqual } from 'node:util';
 import { sql } from 'drizzle-orm';
-import { componentEnabled } from '../component-settings';
 import { resolveBinding } from '../session-binding';
 import { accountDevice, type Connection } from '../plugin-auth';
 import { pluginConfigSchema } from '../plugin-contract';
 import { verifySessionWriterLock } from '../session-writer-lock';
 import { ApprovalError } from './component';
-import { digest, item, rows, save, type Tx } from './store';
-import type { PluginRequest, Question } from './contract';
+import { digest, item, ownedQuestions, rows, save, type Row, type Tx } from './store';
+import type { PluginRequest } from './contract';
+import { storeDemos, validatePreviews } from './html-previews';
+import { canBranchFrom, requestedSource, revisions } from './revisions';
 
 const denied = () => new ApprovalError('NOT_BOUND_TO_WAITER', 403);
 
-// Validate metadata only. Never return file contents to the plugin or add
-// them to history. The owner's Artifacts session separately authorizes reads.
-async function checkDemos(tx: Tx, owner: string, task: string, question: Question) {
-  const refs = question.options.flatMap(option => option.demo ? [option.demo] : []);
-  if (!refs.length) return;
-  const unavailable = () => new ApprovalError('DEMO_UNAVAILABLE', 409,
-    'The selected demo revision is unavailable in this task. Check Artifacts and the file version.');
-  if (!await componentEnabled('contextartifacts', owner, tx)) throw unavailable();
-  const [invalid] = await tx.execute(sql`
-    SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(refs)}::jsonb)
-      AS r(asset_id uuid,version integer,sha256 text)
-    WHERE NOT EXISTS (
-      SELECT FROM task_assets f JOIN task_asset_versions v ON v.asset_id=f.id
-      WHERE f.owner_user_id=${owner} AND f.task_id=${task} AND (lower(f.name) LIKE '%.json' OR lower(f.name) LIKE '%.html')
-        AND f.id=r.asset_id AND v.version=r.version AND v.sha256=r.sha256 AND v.size_bytes>0
-    ) LIMIT 1`);
-  if (invalid) throw unavailable();
+const lineage = (row: Row) => row.history[0]?.lineage ?? digest(row.id);
+
+async function nextLabel(tx: Tx, root: string, parent: string) {
+  const [counter] = await tx.execute<{n:string}>(sql`
+    INSERT INTO approval_branch_numbers(branch_key,last_number)
+      VALUES (decode(${digest([root, parent])},'hex'),1)
+    ON CONFLICT (branch_key) DO UPDATE SET last_number=approval_branch_numbers.last_number+1
+    RETURNING last_number::text AS n`);
+  return parent + '.' + counter.n;
+}
+
+// An earlier request can supply lineage, never authority or an answer.
+// Recheck the source binding even on a lost create reply. Do not send a
+// different session's question, history or ID to the new waiter.
+async function branchSource(tx: Tx, owner: string, task: string, id: string, revision: number) {
+  const [row] = await tx.execute<Row>(sql`
+    SELECT q.id,q.revision,q.history,q.question ${ownedQuestions()}
+    WHERE q.id=${id} AND q.task_id=${task} AND q.owner_id=${owner}
+      AND (q.state IN ('consumed','cancelled','local') OR q.expires_at<=clock_timestamp())
+    FOR SHARE OF sessions,q,u`);
+  const snapshot = row && revisions(row).find(r => r.revision === revision);
+  if (!snapshot || !canBranchFrom(snapshot.label)) throw new ApprovalError('BRANCH_SOURCE_UNAVAILABLE', 409,
+    'Choose a closed question and revision from this task.');
+  return {lineage: lineage(row), source_revision: revision, source_label: snapshot.label};
 }
 
 async function checkWriter(tx: Tx, instance: Connection, b: PluginRequest) {
@@ -46,6 +54,9 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
   const session = await checkWriter(tx, instance, b);
   const owner = instance.ownerUserId;
   const actor = 'plugin:' + instance.id;
+  const pages = b.action === 'create' || b.action === 'revise' ? validatePreviews(b) : new Map();
+  const source = b.action === 'create' && b.source_id && b.source_revision
+    ? await branchSource(tx, owner, b.task_id, b.source_id, b.source_revision) : null;
   let created = false;
   // Opt-out stops new remote waits. Existing verified answers and lost
   // create/revise replies still need the normal, exact-bound recovery path.
@@ -61,15 +72,25 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
       SELECT ${b.id},${owner},${session.id},${b.task_id},${session.projectId},${instance.id},${instance.deviceId},
         'codex',${session.externalKey!.split(':')[2]},${b.run_id},c.created_at,${waits ? 'open' : 'local'},
         ${clarifies},${digest(b)},${JSON.stringify(b.question)}::jsonb,
-        jsonb_build_array(jsonb_build_object('revision',1,'action','create','at',clock_timestamp(),
-          'actor',${actor}::text,'question',${JSON.stringify(b.question)}::jsonb,'text',NULL)),${b.expires_at}
+        CASE WHEN ${!!source} THEN '[]'::jsonb ELSE
+          jsonb_build_array(jsonb_build_object('revision',1,'action','create','at',clock_timestamp(),
+            'actor',${actor}::text,'question',${JSON.stringify(b.question)}::jsonb,'text',NULL)) END,${b.expires_at}
       FROM connection_sessions c WHERE c.instance_id=${instance.id} AND c.session_id=${session.id}
         AND c.purpose='upload' AND c.local_key=${session.externalKey} AND c.expires_at IS NULL
       ON CONFLICT DO NOTHING RETURNING id`);
     created = Boolean(added);
     // Check only new writes so lost replies remain recoverable even when
     // the owner has since disabled Artifacts. Failure rolls back the insert.
-    if (created) await checkDemos(tx, owner, b.task_id, b.question);
+    if (created) await storeDemos(tx,owner,session.projectId,b,pages);
+    // Reserve the question ID before allocating a number. Retries cannot
+    // consume a sibling number or change the original history entry.
+    if (created && source) {
+      const revision_label = await nextLabel(tx, source.lineage, source.source_label);
+      const entry = {...source, revision_label, revision:1, action:'create', actor, question:b.question, text:null};
+      await tx.execute(sql`UPDATE approval_questions
+        SET history=jsonb_build_array(${JSON.stringify(entry)}::jsonb || jsonb_build_object('at',created_at))
+        WHERE id=${b.id}`);
+    }
   }
 
   const [row] = await rows(tx, owner, sql`q.id=${b.id} AND q.session_id=${session.id} AND q.task_id=${b.task_id}
@@ -105,12 +126,18 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
     if (!enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
     if (row.state !== 'clarification' || !row.can_clarify || row.revision >= 32)
       throw new ApprovalError('REVISION_NOT_REQUESTED');
-    await checkDemos(tx, owner, b.task_id, b.question);
+    await storeDemos(tx,owner,row.project_id,b,pages);
+    const prior = requestedSource(row);
+    const current = revisions(row)[0].label;
+    const parent = prior?.label ?? current.split('.').slice(0, -1).join('.');
+    const label = parent ? await nextLabel(tx, lineage(row), parent) : undefined;
     row.revision++;
     row.clarification = null;
     row.question = b.question;
     row.state = 'open';
-    const revised = await save(tx, row, actor, 'revise', b.response);
+    const revised = await save(tx, row, actor, 'revise', b.response, {
+      revision_label: label, source_revision: prior?.revision, source_label: prior?.label,
+    });
     // The idempotent replay path above returns without queuing this revision again.
     await tx.execute(sql`SELECT pcp_queue_notification('approval.requested',${b.id})`);
     return revised;

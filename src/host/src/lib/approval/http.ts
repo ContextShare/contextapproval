@@ -11,10 +11,16 @@ export const reply = (body: unknown, status = 200) =>
 const unsafe = /[\u0000\uD800-\uDFFF]|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|\bBearer\s+[^\s]{6,}|\b(?:pcp[icbs]?_|gh[pousr]_|github_pat_|sk-)[\w-]{16,}|\b(?:password|api[_-]?key|secret|access[_-]?token)\s*[:=]\s*\S{6,}|:\/\/[^\s/]+:[^\s/]+@/iu;
 
 export async function readBody(request: Request) {
-  const body = await boundedText(request, 65536).then(raw => JSON.parse(raw, (_, value) => {
-    if (typeof value === 'string' && unsafe.test(value)) throw new Error('UNSAFE_TEXT');
+  const body = await boundedText(request, 65536, {strictUtf8:true}).then(raw => JSON.parse(raw, (key, value) => {
+    if (typeof value === 'string' && unsafe.test(value)) {
+      if (key === 'html') throw new ApprovalError('INVALID_PREVIEW',400);
+      throw new Error('UNSAFE_TEXT');
+    }
     return value;
-  })).catch(() => null);
+  })).catch(error => {
+    if (error instanceof ApprovalError) throw error;
+    return null;
+  });
   if (!body) throw new ApprovalError('INVALID_REQUEST', 400);
   return body;
 }

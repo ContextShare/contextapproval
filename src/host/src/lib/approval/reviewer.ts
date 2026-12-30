@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { UiActor } from '../ui-auth';
 import type { HumanRequest, Recommendation } from './contract';
 import { ApprovalError } from './component';
+import { canBranchFrom, revisions } from './revisions';
 import { digest, humanRow, item, rows, save, type Row, type Tx } from './store';
 
 function excluded(row: Row | undefined, revision: number) {
@@ -83,7 +84,9 @@ export async function review(tx: Tx, actor: UiActor, b: HumanRequest) {
   }
   if (!row.can_clarify || current.state !== 'open' || row.revision >= 32)
     throw new ApprovalError('CANNOT_CLARIFY');
+  if (b.source_revision && !revisions(row).some(r => r.revision === b.source_revision && canBranchFrom(r.label)))
+    throw new ApprovalError('INVALID_SOURCE_REVISION');
   row.state = 'clarification';
   row.clarification = b.text;
-  return {item: await save(tx, row, by, 'clarify', b.text)};
+  return {item: await save(tx, row, by, 'clarify', b.text, {source_revision: b.source_revision})};
 }

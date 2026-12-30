@@ -6,9 +6,11 @@ import type { UiActor } from '../ui-auth';
 import { visibleSessionsFilter } from '../session-access';
 import { type ApprovalItem, type HistoryEntry, uncertainty, compareItems } from './contract';
 import { ApprovalError } from './component';
+import { requestedSource, revisions } from './revisions';
 
 export type Tx = LifecycleTx;
-export type Row = Omit<ApprovalItem, 'can_local' | 'uncertainty'> & {
+export type Row = Omit<ApprovalItem, 'can_local' | 'uncertainty' | 'history'> & {
+  history: (HistoryEntry & {lineage?: string})[];
   owner_id: string; instance_id: string; request_hash: string;
   authorized: boolean; online: boolean; expired: boolean; now: string;
 };
@@ -101,9 +103,12 @@ export function item(row: Row): ApprovalItem {
   const terminal = ['local','cancelled','consumed'].includes(row.state);
   const state = terminal ? row.state : row.expired ? 'expired' : !row.authorized ? 'cancelled'
     : !row.online && !decision ? 'offline' : row.state;
+  const source = state === 'clarification' && requestedSource(row);
   return {
     id, revision, session_id, task_id, project_id, device_id, agent, native_id, run_id,
-    question, clarification, decision, can_clarify: can_clarify && revision < 32, history, state,
+    question, clarification, decision, can_clarify: can_clarify && revision < 32, state,
+    history: history.map(({lineage: _private, ...entry}) => entry),
+    revision_label: revisions(row)[0].label, ...(source && {clarification_source: source}),
     created_at: new Date(row.created_at).toISOString(), updated_at: new Date(row.updated_at).toISOString(),
     expires_at: new Date(row.expires_at).toISOString(), uncertainty: uncertainty(question.options),
     can_local: ['open','clarification','offline'].includes(state),
@@ -128,9 +133,10 @@ export async function inbox(tx: Tx, actor: UiActor, selected?: string) {
   return results.map(item).sort(compareItems);
 }
 
-export async function save(tx: Tx, row: Row, actor: string, action: string, text: string | null = null) {
+export async function save(tx: Tx, row: Row, actor: string, action: string, text: string | null = null,
+  metadata: Pick<HistoryEntry, 'revision_label' | 'source_revision' | 'source_label'> = {}) {
   const entry: HistoryEntry = {
-    at: new Date(row.now).toISOString(), revision: row.revision, actor, action, text,
+    at: new Date(row.now).toISOString(), revision: row.revision, actor, action, text, ...metadata,
     ...(action === 'revise' ? {question: row.question} : {}),
   };
   const [updated] = await tx.execute<{updated_at: string}>(sql`

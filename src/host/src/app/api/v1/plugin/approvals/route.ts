@@ -14,8 +14,12 @@ export async function POST(request: NextRequest) {
     const instance = await authenticatePlugin(request);
     if (!instance) throw new ApprovalError('INSTANCE_CREDENTIAL_REJECTED',401);
     if (!approvalComponent().enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED',503);
-    const body = pluginSchema.safeParse(await readBody(request));
+    const input = await readBody(request);
+    const body = pluginSchema.safeParse(input);
     if (!body.success) {
+      if (input.previews !== undefined && body.error.issues.some(issue =>
+        issue.path[0] === 'previews' || issue.path.includes('demo') || issue.code === 'unrecognized_keys'))
+        throw new ApprovalError('INVALID_PREVIEW',400);
       if (body.error.issues.some(issue => issue.path.join('.') === 'question.options' && issue.code === 'custom'))
         throw new ApprovalError('INVALID_CONFIDENCE', 400, 'Provide model confidence for every option, totaling one.');
       throw new ApprovalError('INVALID_QUESTION',400);

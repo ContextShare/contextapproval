@@ -29,6 +29,7 @@ export const questionSchema = storedQuestion.refine(q => uncertainty(q.options) 
 export type Decision = { id: string; choice_id: string; reason: string; at: string };
 export type HistoryEntry = {
   revision: number; at: string; actor: string; action: string; text: string | null; question?: Question;
+  revision_label?: string; source_revision?: number; source_label?: string;
 };
 export type ApprovalState = 'open' | 'clarification' | 'answered' | 'claimed' | 'consumed' |
   'local' | 'expired' | 'cancelled' | 'offline';
@@ -37,32 +38,44 @@ export type ApprovalItem = {
   device_id: string; agent: string; native_id: string; run_id: string;
   created_at: string; expires_at: string; updated_at: string; state: ApprovalState;
   question: Question; clarification: string | null; decision: Decision | null;
+  revision_label?: string; clarification_source?: {revision: number; label: string; question: Question};
   uncertainty: number | null; can_clarify: boolean; can_local: boolean; history: HistoryEntry[];
 };
 
 const id = z.string().uuid().toLowerCase();
 const revision = z.number().int().positive().max(2147483647);
+const sourceRevision = revision.max(32).optional();
 const ref = { id, revision };
 const binding = { id, native_id: id, run_id: id, session_id: text(150), task_id: text(150) };
 const bound = { ...binding, revision };
 const decision = { ...bound, decision_id: id };
+const previews = z.array(z.object({
+  option_id: choiceId,
+  // Preserve every byte, including a BOM or trailing newline. The waiter
+  // also enforces UTF-8 byte limits and verifies the option's exact pin.
+  html: z.string().min(1).max(16384).refine(html => !!html.trim() &&
+    !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]|\b[a-f0-9]{64}\b/iu.test(html)),
+}).strict()).min(1).max(12).optional();
 export const pluginSchema = z.discriminatedUnion('action', [
   z.object({ ...binding, action: z.literal('create'), expires_at: z.string().datetime({offset:true})
     .refine(value => Number.isFinite(Date.parse(value))).transform(value => new Date(value).toISOString()),
+    source_id: id.optional(), source_revision: sourceRevision, previews,
     capabilities: z.array(z.enum(['decision.wait.v1', 'decision.clarify.v1'])).max(2), question: questionSchema }).strict(),
   z.object({ ...bound, action: z.literal('poll') }).strict(),
-  z.object({ ...bound, action: z.literal('revise'), question: questionSchema, response: text(2000) }).strict(),
+  z.object({ ...bound, action: z.literal('revise'), question: questionSchema, response: text(2000), previews }).strict(),
   z.object({ ...bound, action: z.literal('cancel') }).strict(),
   z.object({ ...decision, action: z.literal('consume') }).strict(),
   z.object({ ...decision, action: z.literal('ack') }).strict(),
-]);
+]).refine(b => b.action !== 'create' || (b.source_id === undefined && b.source_revision === undefined)
+  || (!!b.source_id && b.id !== b.source_id && !!b.source_revision && b.capabilities.includes('decision.wait.v1')),
+  {message: 'A branch requires a fresh waiter and a source question and revision.'});
 export type PluginRequest = z.infer<typeof pluginSchema>;
 const selection = z.object(ref).strict();
 const recommendation = selection.extend({ choice_id: choiceId });
 const unique = (rows: {id: string}[]) => new Set(rows.map(r => r.id)).size === rows.length;
 export const humanSchema = z.discriminatedUnion('action', [
   z.object({ ...ref, action: z.literal('answer'), choice_id: choiceId, reason: z.string().trim().max(2000).optional() }).strict(),
-  z.object({ ...ref, action: z.literal('clarify'), text: text(2000) }).strict(),
+  z.object({ ...ref, action: z.literal('clarify'), text: text(2000), source_revision: sourceRevision }).strict(),
   z.object({ ...ref, action: z.literal('local') }).strict(),
   z.object({ action: z.literal('preview'), items: z.array(selection).min(1).max(100).refine(unique) }).strict(),
   z.object({ action: z.literal('confirm'), preview_id: id, items: z.array(recommendation).min(1).max(100).refine(unique) }).strict(),
