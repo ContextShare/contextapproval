@@ -27,21 +27,30 @@ for the option named `bounded`. Each page can use 16 KiB of UTF-8 text,
 all pages together 40 KiB and the entire encoded request 64 KiB. Keep
 credentials and real user data out of examples.
 
-Choose **Approval folder** for the read-only `approval/<UUID>/` folder in
-Artifacts. The waiting session’s project takes precedence. When the session
-has no project, the first HTML upload uses the task’s explicit primary
-project or its only linked project. The project must be active and owned
-by the reviewer. If no project qualifies, the folder stays with the task.
+Choose **Approval folder** to view read-only pages in `approval/<UUID>/`
+in Artifacts. The waiting session’s project takes precedence and must be
+active and owned by the reviewer. If the session has no project, the first
+HTML upload uses the task’s explicit primary project or its only linked
+project. The same ownership rule applies, with one exception. A current
+administrator who owns the session, task and approval can use an active
+legacy project with no owner. Another user’s project never qualifies.
 
-Changing the primary project leaves existing folders in place. Removing
-the pinned task link, archiving the project or transferring it hides the
-folder and blocks preview reuse. The session and approval history stay
-in place. A fresh branch gets its own folder on its first upload.
+If no project qualifies, the folder stays with the task. To link it later,
+open the folder, choose **Link to project**, check the proposed project
+and choose **Confirm link**. Artifacts checks eligibility again when you
+confirm. Repeating the same confirmation is safe. Linking leaves the
+session, approval history, decision and uploaded pages unchanged.
+
+Changing the task’s primary project cannot move a linked folder. Removing
+its task link, archiving the project, changing project ownership or losing
+the admin role required for an unowned project hides the folder and blocks
+preview reuse. A fresh branch gets its own folder on its first upload.
 
 Core migration 070 stores pages privately by approval, revision and option.
-The project pin stays in server-only history. The waiter can reuse the
-verified demo reference for the same option on a later revision of that
-question. A new approval ID requires a fresh upload.
+Migration 071 stores new task links separately. Older links in approval
+history still require project ownership. The waiter can reuse the verified
+demo reference for the same option on a later revision of that question.
+A new approval ID requires a fresh upload.
 
 An option can also pin a JSON or HTML demo in the current task’s private
 Artifacts folder. Send `demo` with `asset_id`, `version` and `sha256` on
@@ -70,7 +79,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.66 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.68 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -81,7 +90,7 @@ tests from the packaged sources against a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.4 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.6 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';
