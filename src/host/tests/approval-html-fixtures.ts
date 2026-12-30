@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import type { ApprovalItem, Question } from '../src/lib/approval/contract';
+import type { ApprovalFolderQuery, DemoReference } from '../src/lib/artifact-preview';
 import { question, ref, type Auth, type Binding, type Prompt } from './approval-fixtures';
 
 function pin(id:string, revision:number, option:string, html:string) {
@@ -40,6 +41,130 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     expect(await res.json()).toMatchObject({code});
     expect(res.status).toBe(status);
   }
+
+  const project = async (p: Prompt, primary = false) => {
+    const id = randomUUID(), raw = db();
+    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES (${id},${id},${id},'owner')`;
+    await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES (${p.task_id},${id},${primary})`;
+    return id;
+  };
+  const reviewer = (userId = 'owner') => ({kind:'user' as const, userId, displayName:'Reviewer',isAdmin:true});
+  async function folders(query: Partial<ApprovalFolderQuery>, owner?: string) {
+    const {db:app} = await import('../src/lib/db');
+    const {approvalFolders} = await import('../src/lib/approval/html-previews');
+    return app.transaction(tx => approvalFolders(tx,reviewer(owner),{page:1,...query}));
+  }
+  async function read(p: Prompt, pin: DemoReference, owner?: string) {
+    const {db:app} = await import('../src/lib/db');
+    const {readApprovalPreview} = await import('../src/lib/approval/html-previews');
+    return app.transaction(tx => readApprovalPreview(tx,reviewer(owner),p.id,p.task_id,pin));
+  }
+
+  it('pins the task primary at first upload without moving the writer or its historical approvals', async () => {
+    const raw = db(), prior = await fresh();
+    await item(agent(body(prior)));
+    const history = await item(agent({...prior,action:'cancel',revision:1}));
+    const primary = await project(prior,true), other = await project(prior);
+    const p = {...prior,id:randomUUID()};
+    const create = {...body(p),...upload(p),source_id:prior.id,source_revision:1};
+    const first = await item(agent(create));
+    expect(first).toMatchObject({project_id:null,revision_label:'1.1'});
+    expect(JSON.stringify(first)).not.toContain(primary);
+    expect(await raw`SELECT project_id FROM sessions WHERE id=${prior.session_id}`).toEqual([{project_id:null}]);
+    expect(await item(poll(prior))).toEqual(history);
+    const expected = {id:p.id,project_id:primary,project_name:primary,file_count:1};
+    expect(await folders({approval:p.id})).toMatchObject({folder:expected});
+    expect(await folders({project:primary})).toMatchObject({total:1,folders:[expected]});
+    expect(await folders({task:p.task_id})).toMatchObject({total:1,folders:[expected]});
+    expect(await folders({project:other})).toMatchObject({total:0});
+    expect(await folders({approval:p.id},'other')).toBeNull();
+    const pin = first.question.options[0].demo!;
+    expect(await read(p,pin)).toMatchObject({content:tiny});
+    expect(await read(p,pin,'other')).toBeNull();
+    await raw`UPDATE task_projects SET is_primary=(project_id=${other}) WHERE task_id=${p.task_id}`;
+    expect(await item(agent(create))).toEqual(first);
+    await ask(p,1);
+    const next = await item(agent({...p,action:'revise',revision:1,response:'Updated',...upload(p,2)}));
+    expect(next.project_id).toBeNull();
+    expect(await folders({approval:p.id})).toMatchObject({folder:{...expected,file_count:2}});
+    await item(agent({...p,action:'cancel',revision:2}));
+    const branch = {...p,id:randomUUID()};
+    await item(agent({...body(branch),source_id:p.id,source_revision:1,...upload(branch)}));
+    expect(await folders({approval:branch.id})).toMatchObject({folder:{project_id:other}});
+    expect(await item(poll(prior))).toEqual(history);
+  });
+
+  it('checks the exact task link, active owner and project on every folder, read and pin reuse', async () => {
+    const raw = db(), p = await fresh(), id = await project(p);
+    await item(agent(body(p)));
+    await ask(p,1);
+    const first = await item(agent({...p,action:'revise',revision:1,response:'Attached',...upload(p,2)}));
+    const pin = first.question.options[0].demo!;
+    expect(JSON.stringify(first)).not.toContain(id);
+    expect(await folders({approval:p.id})).toMatchObject({folder:{project_id:id}});
+    await ask(p,2);
+    const reuse = {...p,action:'revise',revision:2,response:'Keep this',question:first.question};
+    async function hidden() {
+      expect(await folders({approval:p.id})).toBeNull();
+      expect(await folders({project:id})).toMatchObject({total:0});
+      expect(await folders({task:p.task_id})).toMatchObject({total:0});
+      expect(await read(p,pin)).toBeNull();
+      await reject(reuse,'DEMO_UNAVAILABLE',409);
+      await reject({...reuse,...upload(p,3)},'DEMO_UNAVAILABLE',409);
+      expect(await item(poll(p,2))).toMatchObject({state:'clarification',revision:2});
+    }
+    await raw`UPDATE projects SET archived=true WHERE id=${id}`;
+    await hidden();
+    await raw`UPDATE projects SET archived=false,owner_user_id='other' WHERE id=${id}`;
+    await hidden();
+    await raw`UPDATE projects SET owner_user_id='owner' WHERE id=${id}`;
+    await raw`DELETE FROM task_projects WHERE task_id=${p.task_id} AND project_id=${id}`;
+    await project(p,true);
+    await hidden();
+    await raw`INSERT INTO task_projects(task_id,project_id) VALUES (${p.task_id},${id})`;
+    expect(await item(agent(reuse))).toMatchObject({revision:3});
+    expect(await folders({approval:p.id})).toMatchObject({folder:{project_id:id,file_count:1}});
+    expect(await read(p,pin)).toMatchObject({content:tiny});
+  });
+
+  it('keeps task-only folders unassigned and honors the waiting session project over explicit links', async () => {
+    const raw = db(), p = await fresh();
+    const create = {...body(p),...upload(p)};
+    const first = await item(agent(create));
+    const a = await project(p), b = await project(p);
+    const fallback = async () => {
+      const q = {...p,id:randomUUID()};
+      await item(agent({...body(q),...upload(q)}));
+      expect(await folders({approval:q.id})).toMatchObject({folder:{project_id:null,project_name:null}});
+    };
+    await fallback();
+    await raw`UPDATE task_projects SET is_primary=true WHERE task_id=${p.task_id}`;
+    await fallback();
+    await raw`UPDATE task_projects SET is_primary=false WHERE project_id=${b}`;
+    await raw`UPDATE projects SET archived=true WHERE id=${a}`;
+    await fallback();
+    await raw`UPDATE projects SET archived=false,owner_user_id='other' WHERE id=${a}`;
+    await fallback();
+    await raw`UPDATE projects SET owner_user_id='owner' WHERE id=${a}`;
+    expect(await item(agent(create))).toEqual(first);
+    await ask(p,1);
+    await item(agent({...p,action:'revise',revision:1,response:'Revision',...upload(p,2)}));
+    expect(await folders({approval:p.id})).toMatchObject({folder:{project_id:null,file_count:2}});
+    const linked = {...p,id:randomUUID()};
+    const direct = {...body(linked),...upload(linked)};
+    const reply = await item(agent(direct));
+    expect(reply.project_id).toBeNull();
+    expect(JSON.stringify(reply)).not.toContain(a);
+    expect(await folders({approval:linked.id})).toMatchObject({folder:{project_id:a}});
+    await raw`DELETE FROM task_projects WHERE task_id=${p.task_id} AND project_id=${a}`;
+    expect(await item(agent(direct))).toEqual(reply);
+    expect(await folders({approval:linked.id})).toBeNull();
+    const assigned = await fresh();
+    await project(assigned,true);
+    await raw`UPDATE sessions SET project_id=${b} WHERE id=${assigned.session_id}`;
+    expect(await item(agent({...body(assigned),...upload(assigned)}))).toMatchObject({project_id:b});
+    expect(await folders({approval:assigned.id})).toMatchObject({folder:{project_id:b}});
+  });
 
   it('rejects invalid UTF-8 before hashing an uploaded page', async () => {
     const {readBody} = await import('../src/lib/approval/http');
