@@ -1,9 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, MessageSquare, RefreshCw } from 'lucide-react';
 import { z } from 'zod';
-import { BREAK_GLASS_STORAGE_KEY, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
+import { watchPageIdentity } from '@/components/account-snapshot';
+import { uiAuthHeaders } from '@/lib/client-auth';
 import { diagnosticMessage } from '@/lib/logging';
 import { link, quiet, secondary } from './controls';
 import { formatTime } from './inbox';
@@ -23,85 +24,60 @@ const failure = (cause: string) => diagnosticMessage({
 
 export function ApprovalContext({ id }: { id: string }) {
   const [result, setResult] = useState<Context | string | null>(null);
-  const pending = useRef<AbortController | null>(null);
-  const csrf = useRef('');
-  const clear = useCallback(() => {
-    pending.current?.abort();
-    pending.current = null;
-    setResult(null);
-  }, []);
-  const checkIdentity = useCallback(() => {
-    if (csrf.current === csrfCookie()) return true;
-    clear();
-    window.location.reload();
-    return false;
-  }, [clear]);
-
-  const refresh = useCallback(async () => {
-    clear();
-    if (document.hidden || !checkIdentity()) return;
-    if (!contextSchema.shape.id.safeParse(id).success) { setResult(unavailable); return; }
-    const controller = new AbortController();
-    pending.current = controller;
-    const current = () => pending.current === controller && !document.hidden && checkIdentity();
-    const timer = window.setTimeout(() => controller.abort(), 15000);
-    try {
-      const response = await fetch(`/api/v1/approvals/${encodeURIComponent(id)}/context`, {
-        headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal: controller.signal,
-      });
-      if (!current()) return;
-      if (response.status === 401) {
-        window.location.replace('/login?next=' + encodeURIComponent(window.location.pathname));
-        return;
-      }
-      if (!response.ok) {
-        setResult(response.status === 403 || response.status === 404 ? unavailable : failure(`HTTP ${response.status}`));
-        return;
-      }
-      const parsed = contextSchema.safeParse(await response.json());
-      if (!current()) return;
-      setResult(parsed.success && parsed.data.id === id ? parsed.data : failure('unexpected context response'));
-    } catch {
-      if (current()) setResult(failure(controller.signal.aborted ? 'request timed out after 15 seconds' : 'request or response failed'));
-    } finally {
-      window.clearTimeout(timer);
-      if (pending.current === controller) pending.current = null;
-    }
-  }, [clear, checkIdentity, id]);
-
+  const refresh = useRef<() => void>();
   useEffect(() => {
-    csrf.current = csrfCookie();
-    function onVisibility() {
-      if (document.hidden) clear();
-      else if (!pending.current) void refresh();
+    let pending: AbortController | undefined;
+    let timer: number | undefined;
+    function cancel() {
+      if (!pending) return;
+      window.clearTimeout(timer);
+      pending.abort();
+      pending = undefined;
     }
-    function onRestore(event: PageTransitionEvent) {
-      if (event.persisted) onVisibility();
-    }
-    function onStorage(event: StorageEvent) {
-      if (!event.key || event.key === BREAK_GLASS_STORAGE_KEY) {
-        clear();
-        window.location.reload();
+    function clear() { cancel(); setResult(null); }
+    const identity = watchPageIdentity(clear);
+
+    async function load() {
+      if (document.hidden) return clear();
+      if (pending || !identity.current()) return;
+      if (!contextSchema.shape.id.safeParse(id).success) return setResult(unavailable);
+      setResult(null);
+      const controller = pending = new AbortController();
+      const current = () => pending === controller && !document.hidden && identity.current();
+      timer = window.setTimeout(() => {
+        if (!current()) return;
+        cancel();
+        setResult(failure('request timed out after 15 seconds'));
+      }, 15_000);
+      try {
+        const response = await fetch(`/api/v1/approvals/${encodeURIComponent(id)}/context`, {
+          headers: uiAuthHeaders(), cache: 'no-store', redirect: 'error', signal: controller.signal,
+        });
+        if (!current()) return;
+        if (response.status === 401) return window.location.replace('/login?next=' + encodeURIComponent(window.location.pathname));
+        if (!response.ok) return setResult(response.status === 403 || response.status === 404
+          ? unavailable : failure(`HTTP ${response.status}`));
+        const parsed = contextSchema.safeParse(await response.json());
+        if (current()) setResult(parsed.success && parsed.data.id === id ? parsed.data : failure('unexpected context response'));
+      } catch {
+        if (current()) setResult(failure('request or response failed'));
+      } finally {
+        if (pending === controller) {
+          window.clearTimeout(timer);
+          pending = undefined;
+        }
       }
     }
-    void refresh();
-    // Another window can sign out while this one stays visible. Only check
-    // the local identity cookie here, never poll for more transcript data.
-    const timer = window.setInterval(checkIdentity, 2000);
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', clear);
-    window.addEventListener('pageshow', onRestore);
-    window.addEventListener('storage', onStorage);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', clear);
-      window.removeEventListener('pageshow', onRestore);
-      window.removeEventListener('storage', onStorage);
-      pending.current?.abort();
-      pending.current = null;
-    };
-  }, [clear, checkIdentity, refresh]);
+
+    // A hidden page drops private text. Only a return to the page or an explicit refresh reads it again.
+    const options = { signal: identity.signal };
+    document.addEventListener('visibilitychange', load, options);
+    window.addEventListener('pagehide', clear, options);
+    window.addEventListener('pageshow', event => { if (event.persisted) void load(); }, options);
+    refresh.current = load;
+    void load();
+    return () => { identity.close(); cancel(); refresh.current = undefined; };
+  }, [id]);
 
   const data = typeof result === 'string' ? null : result;
   const message = data?.message;
@@ -110,7 +86,7 @@ export function ApprovalContext({ id }: { id: string }) {
       <a className={`${link} inline-flex min-h-10 items-center gap-1`} href={`/approvals?id=${encodeURIComponent(id)}`}>
         <ArrowLeft size={16} aria-hidden="true" /> Back to question
       </a>
-      <button type="button" className={secondary} disabled={result === null} aria-label="Refresh latest message" onClick={refresh}>
+      <button type="button" className={secondary} disabled={result === null} aria-label="Refresh latest message" onClick={() => refresh.current?.()}>
         <RefreshCw size={16} aria-hidden="true" className={result === null ? 'animate-spin' : ''} /> Refresh
       </button>
     </div>
