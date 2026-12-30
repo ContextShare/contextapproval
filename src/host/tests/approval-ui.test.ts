@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
+import { bridgePage } from '../src/components/approvals/task-history-access';
 import { AutoApproval, parseDemo } from '../src/components/approvals/controls';
 import { questionSchema } from '../src/lib/approval/contract';
 import { exchanges, revisions } from '../src/lib/approval/revisions';
@@ -32,6 +33,17 @@ function item(id: string, changes: Partial<ApprovalItem> = {}): ApprovalItem {
     ...changes,
   };
 }
+
+describe('Task bridge pagination', () => {
+  it('keeps four rows per page and clamps to the last page after filtering or a withdrawal', () => {
+    const ids = ['a','b','c','d','e'];
+    expect(bridgePage(ids,1)).toEqual({page:1,visible:['a','b','c','d']});
+    expect(bridgePage(ids,2)).toEqual({page:2,visible:['e']});
+    expect(bridgePage(ids.slice(0,4),2)).toEqual({page:1,visible:['a','b','c','d']});
+    expect(bridgePage(ids.filter(id=>id==='e'),2)).toEqual({page:1,visible:['e']});
+    expect(bridgePage([],2)).toEqual({page:1,visible:[]});
+  });
+});
 
 describe('Approval inbox', () => {
   it('accepts only a pinned task document with the bounded sample vocabulary', () => {
