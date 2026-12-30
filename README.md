@@ -130,7 +130,7 @@ suite uses the packaged sources and a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.7 is a dependency-free Node 22 library for ranking questions and checking proposed decisions. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.8 is a dependency-free Node 22 library for ranking questions and checking proposed decisions. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';

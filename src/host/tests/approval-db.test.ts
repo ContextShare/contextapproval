@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -11,21 +11,15 @@ import {
   type Browser, type Auth, type Binding, type Prompt, type Preview, question, caps, credential, ref, answer, request, success, revisionCases
 } from './approval-fixtures';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const url = base ? new URL(base) : undefined;
-const enabled = url && /test/i.test(url.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(url.hostname)
-);
-describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', () => {
-  let db: ReturnType<typeof postgres>;
+const database = isolatedPostgres('approval');
+describe.skipIf(!database.enabled)('Approval inbox and bound local waiter (PostgreSQL)', () => {
+  let db: TestSql;
   let lifecycle: typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let plugin: typeof import('../src/app/api/v1/plugin/approvals/route');
   let approvals: typeof import('../src/app/api/v1/approvals/route');
   let context: typeof import('../src/app/api/v1/approvals/[id]/context/route');
   let owner: Browser, secondTab: Browser, stranger: Browser;
   const token = credential(), otherDevice = credential(), foreign = credential();
-  const database = 'pcp_test_approval_' + randomUUID().replaceAll('-', '');
-  let created = false;
 
   async function device(id: string, secret: string, user = 'owner') {
     const hash = createHash('sha256').update(secret).digest('hex');
@@ -34,22 +28,12 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
   }
 
   beforeAll(async () => {
-    if (!url || !enabled) throw new Error('Cannot test Approval: database setup / safety check - expected disposable PostgreSQL');
-    const admin = postgres(url.toString(), {max: 1});
-    try {
-      await admin.unsafe(`CREATE DATABASE "${database}"`);
-      created = true;
-    } finally { await admin.end(); }
-    url.pathname = '/' + database;
-    vi.stubEnv('DATABASE_URL', url.toString());
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
-    vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
-    vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'true');
-    vi.stubEnv('PCP_STATS_ENABLED', 'true');
-    vi.stubEnv('PCP_APP_URL', 'https://pcp.test');
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
-    db = postgres(url.toString(), {onnotice: () => {}});
+    await database.create({
+      PCP_OIDC_REQUIRED_GROUP: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '0',
+      PCP_APPROVAL_ENABLED: 'true', PCP_ARTIFACTS_ENABLED: 'true', PCP_STATS_ENABLED: 'true',
+      PCP_APP_URL: 'https://pcp.test', PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'),
+    });
+    db = database.connect();
     const env = {...process.env, PCP_ADMIN_TOKEN: randomBytes(32).toString('hex')};
     execFileSync(process.execPath, ['scripts/deploy-init.js'], {env, stdio: 'pipe', timeout: 20000});
     expect(await db`SELECT to_regclass('approval_questions') AS relation`).toMatchObject([{relation: 'approval_questions'}]);
@@ -72,14 +56,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     plugin = await import('../src/app/api/v1/plugin/approvals/route');
   }, 30000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await db?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, {max: 1});
-    try { await admin.unsafe(`DROP DATABASE "${database}" WITH (FORCE)`); }
-    finally { await admin.end(); }
-  });
+  afterAll(database.close);
 
   const submit = (body: object, auth: Auth = owner) => approvals.POST(request('approvals', auth, body));
   const inbox = (auth: Auth = owner) => approvals.GET(request('approvals', auth));
