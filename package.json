@@ -1,6 +1,6 @@
 {
   "name": "@contextshare/contextapproval",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "Approvals owns the question inbox, task history, bridges, reviewer and waiter routes.",
   "private": true,
   "type": "module",
