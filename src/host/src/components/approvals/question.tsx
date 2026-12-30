@@ -87,6 +87,7 @@ function Option({ option, recommended }: { option: Question['options'][number]; 
     <span className="block min-w-0 flex-1 text-sm">
       <span className="flex flex-wrap items-start gap-x-2 gap-y-1">
         <strong className="font-semibold" dir="auto">{option.label}</strong>
+        {option.requires_text && <span className={quiet+' text-xs'}>Reason required</span>}
         {recommended && <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
           Recommended
         </span>}
@@ -166,6 +167,7 @@ function RevisionDetail({item, busy, respond, snapshot, options, select}: Questi
   const complete = ['consumed', 'expired', 'cancelled', 'local'].includes(state);
   const [choice, setChoice] = useState('');
   const [reason, setReason] = useState('');
+  const requiresText = question.options.find(option=>option.id===choice)?.requires_text;
   const [clarification, setClarification] = useState('');
   const [mode, setMode] = useState<'choose' | 'clarify' | 'branch' | 'local'>('choose');
   const open = current && state === 'open';
@@ -196,10 +198,14 @@ function RevisionDetail({item, busy, respond, snapshot, options, select}: Questi
       </header>
       {current && !open && <div role="status" className="space-y-1 rounded-md bg-slate-100 p-3 text-sm dark:bg-slate-800">
         {chosen && <p className="font-semibold">Decision · {chosen.label}</p>}
+        {decision?.auto_approval && <p className="tabular-nums">
+          Auto-approved · Option uncertainty {decision.auto_approval.uncertainty} below {decision.auto_approval.threshold}
+          {' · '}Confidence {decision.auto_approval.confidence} · Policy v{decision.auto_approval.version}
+        </p>}
         <p>{unsupportedWait(item)
           ? `This agent cannot wait for remote decisions. Answer on ${item.device_id} in the original session.`
           : stateText[state]}</p>
-        {decision?.reason && <p className="whitespace-pre-wrap">Reason · {decision.reason}</p>}
+        {decision?.reason && !decision.auto_approval && <p className="whitespace-pre-wrap">Reason · {decision.reason}</p>}
         {item.clarification_source && item.clarification_source.revision !== revision &&
           <button type="button" className={link} onClick={() => select(item.clarification_source!.revision)}>
             View branch request on revision {item.clarification_source.label}
@@ -207,6 +213,7 @@ function RevisionDetail({item, busy, respond, snapshot, options, select}: Questi
       </div>}
       <Brief question={question} />
       <Clarifications item={item} revision={snapshot.revision} />
+      {question.manual_only && question.impact==='normal' && <p className="text-sm font-medium">Individual review required.</p>}
       {question.impact !== 'normal' && <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
         <TriangleAlert size={17} className="mt-0.5 shrink-0" />
         {question.impact === 'security' ? 'Security-sensitive' : 'Destructive'} decision. Individual review required.
@@ -239,12 +246,12 @@ function RevisionDetail({item, busy, respond, snapshot, options, select}: Questi
       {(open || canBranch || (current && item.can_local)) && <div className="space-y-3 border-t border-slate-200 pt-4 dark:border-slate-700">
         {mode === 'choose' && <>
           {open && <label className="block text-sm font-medium">
-            Reason <span className={`font-normal ${quiet}`}>(optional)</span>
-            <textarea value={reason} onChange={e => setReason(e.target.value)} maxLength={2000}
+            Reason <span className={`font-normal ${quiet}`}>{requiresText ? '(required)' : '(optional)'}</span>
+            <textarea value={reason} required={requiresText} onChange={e => setReason(e.target.value)} maxLength={2000}
               className={`mt-1 block ${input}`} rows={2} disabled={busy} />
           </label>}
           <div className="flex flex-wrap items-center gap-2">
-            {open && <button className={primary} disabled={!choice || busy}
+            {open && <button className={primary} disabled={!choice || busy || (requiresText && !reason.trim())}
               onClick={() => respond({ action: 'answer', id, revision, choice_id: choice, reason: reason.trim() })}>
               <Check size={17} /> Submit choice
             </button>}

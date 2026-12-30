@@ -9,7 +9,7 @@ import { formatTime } from '@/components/approvals/inbox';
 
 type Page = {
   page: number; has_more: boolean;
-  items: { id: string; state: ApprovalState; title: string; answer: string | null; at: string }[];
+  items: { id: string; state: ApprovalState; title: string; answer: string | null; at: string; automatic?: boolean }[];
 };
 
 export function TaskApprovalHistory({taskId}: {taskId: string}) {
@@ -73,7 +73,7 @@ function History({taskId}: {taskId: string}) {
             <a className={link + ' min-w-0 flex-1 basis-48'} href={'/approvals?id=' + encodeURIComponent(row.id)} dir="auto">{row.title}</a>
             <Status state={row.state} />
           </div>
-          {row.answer && <p>Selected <bdi className="font-medium">{row.answer}</bdi></p>}
+          {row.answer && <p>{row.automatic ? 'Auto-approved' : 'Selected'} <bdi className="font-medium">{row.answer}</bdi></p>}
           <div className="flex flex-wrap items-center justify-between gap-x-3">
             <time className={quiet + ' text-xs'} dateTime={row.at}>{row.answer ? 'Decided' : 'Updated'} {formatTime(row.at)}</time>
             <LatestMessageLink id={row.id} title={row.title} />

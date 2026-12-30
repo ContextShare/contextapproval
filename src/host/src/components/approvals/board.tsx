@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronRight, History, Inbox, ListChecks, RefreshCw, X } from 'lucide-react';
-import type { ApprovalItem } from '@/lib/approval/contract';
+import { individualReview, type ApprovalItem } from '@/lib/approval/contract';
 import { filterQuestions, filters, formatTime, historyTime, nextQuestion, planReview, sectionFor, unsupportedWait, type Filter, type Section } from './inbox';
 import { useApprovals } from './use-approvals';
-import { input, LatestMessageLink, link, quiet, secondary, Status, Uncertainty } from './controls';
+import { AutoApproval, input, LatestMessageLink, link, quiet, secondary, Status, Uncertainty } from './controls';
 import { QuestionDetail } from './question';
 import { TaskHistoryAccess } from './task-history-access';
 import { RecommendationAction, ReviewRecommendations, ReviewResults } from './review';
@@ -35,7 +35,8 @@ function Queue({ items, current, section, choose }: {
           </span>
           <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs empty:hidden">
             {question.urgency === 'urgent' && <span className="font-medium text-rose-700 dark:text-rose-300">Urgent</span>}
-            {question.impact !== 'normal' && <span className="font-medium text-amber-800 dark:text-amber-300">Individual review</span>}
+            {item.decision?.source==='auto_approval' && <span className="font-medium text-emerald-800 dark:text-emerald-300">Auto-approved</span>}
+            {individualReview(question,question.recommended_id) && <span className="font-medium text-amber-800 dark:text-amber-300">Individual review</span>}
               {question.options.some(o => o.demo) && <span className="font-medium text-violet-800 dark:text-violet-300">UI demos</span>}
             {state === 'open' && !question.recommended_id && <span className={quiet}>No recommendation</span>}
           </span>
@@ -118,6 +119,8 @@ export function ApprovalBoard({ initialId }: { initialId: string }) {
           </button>
         </div>
       </header>
+      {board.inbox?.auto_approval && <AutoApproval key={board.inbox.auto_approval.version}
+        policy={board.inbox.auto_approval} busy={board.busy} save={board.changePolicy} />}
       <TaskHistoryAccess refreshKey={accessRefresh} />
       {plan && <div ref={action} className="scroll-mt-20">
         <RecommendationAction plan={plan} scope={scope} busy={board.busy}

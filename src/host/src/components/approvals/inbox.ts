@@ -1,4 +1,4 @@
-import { compareItems, type ApprovalItem, type HumanRequest, type Recommendation } from '@/lib/approval/contract';
+import { compareItems, individualReview, type ApprovalItem, type HumanRequest, type Recommendation } from '@/lib/approval/contract';
 
 export type Section = 'inbox' | 'history';
 export const filters = {
@@ -37,7 +37,7 @@ export function filterQuestions(items: ApprovalItem[], section: Section, filter:
     const { question } = item;
     if (filter === 'open' && item.state !== 'open') return false;
     if (filter === 'urgent' && question.urgency !== 'urgent') return false;
-    if (filter === 'restricted' && question.impact === 'normal') return false;
+    if (filter === 'restricted' && !individualReview(question,question.recommended_id)) return false;
     if (filter === 'unscored' && item.uncertainty != null) return false;
     return true;
   }).sort((a, b) => {
@@ -54,7 +54,7 @@ export const previewLimit = 100;
 // for the inbox count. The server checks eligibility on preview and confirm.
 function exclusion({ state, question }: ApprovalItem) {
   if (state !== 'open') return labels[state];
-  if (question.impact !== 'normal') return 'Individual review required';
+  if (individualReview(question,question.recommended_id)) return 'Individual review required';
   if (!question.recommended_id || !question.options.some(option => option.id === question.recommended_id)) {
     return 'No recommendation';
   }

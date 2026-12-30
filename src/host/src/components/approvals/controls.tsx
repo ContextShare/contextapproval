@@ -5,16 +5,54 @@ import { ArtifactPreview, DemoThumbnail, HtmlThumbnail } from '@/components/arti
 import { usePinnedArtifact } from '@/components/pinned-artifact';
 import { useComponentSettingsState } from '@/lib/use-component-settings';
 import { previewLink, visualFor, type PreviewSource } from '@/lib/artifact-preview';
-import type { ApprovalItem } from '@/lib/approval/contract';
+import type { ApprovalItem, AutoPolicy } from '@/lib/approval/contract';
 export { parseDemo } from '@/lib/artifact-preview';
 import { labels } from './inbox';
 
-import { control, button, link, quiet } from '@cdk/styles';
+import { control, button, link, primary, quiet } from '@cdk/styles';
 
 export { quiet, link };
-export { primary } from '@cdk/styles';
+export { primary };
 export const input = control + ' w-full py-2';
 export const secondary = button + ' bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100';
+
+export function AutoApproval({policy,busy,save}:{
+  policy:AutoPolicy; busy:boolean; save:(value:AutoPolicy)=>void;
+}) {
+  const [enabled,setEnabled]=useState(policy.enabled);
+  const [value,setValue]=useState(String(policy.threshold));
+  const threshold=Number(value);
+  const valid=Number.isFinite(threshold) && threshold>0 && threshold<=1 && Number(threshold.toFixed(3))===threshold;
+  const changed=enabled!==policy.enabled || threshold!==policy.threshold;
+  return <details className="min-w-0 text-sm">
+    <summary className="min-h-11 w-fit cursor-pointer py-3 font-medium">
+      Auto-approval <span className={quiet}>· {policy.enabled ? 'Below '+policy.threshold : 'Off'}</span>
+    </summary>
+    <form className="flex flex-wrap items-center gap-x-5 gap-y-2" onSubmit={event=>{
+      event.preventDefault();
+      if (!busy && changed && valid) save({enabled,threshold,version:policy.version});
+    }}>
+      <label className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+        <input type="checkbox" role="switch" checked={enabled} disabled={busy}
+          onChange={event=>setEnabled(event.currentTarget.checked)}
+          className="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-slate-400 p-0.5 before:block before:size-5 before:rounded-full before:bg-white checked:bg-sky-700 checked:before:translate-x-5 focus-visible:outline-offset-2 disabled:opacity-60 dark:bg-slate-600 dark:checked:bg-sky-500" />
+        Auto-approve across all sessions
+      </label>
+      <label className="inline-flex flex-wrap items-center gap-2">
+        Uncertainty below
+        <input type="number" required inputMode="decimal" min="0.001" max="1" step="0.001"
+          value={value} disabled={busy} onChange={event=>setValue(event.currentTarget.value)}
+          className={control+' min-h-11 w-28 text-base tabular-nums'} />
+      </label>
+      <button className={primary+' min-h-11'} disabled={!changed || !valid || busy} type="submit">Save</button>
+      {!valid && <p role="alert" className="basis-full text-amber-800 dark:text-amber-300">Enter 0.001 to 1, with up to three decimal places.</p>}
+      <p className={quiet+' basis-full max-w-prose leading-5'}>
+        For new questions and revisions, the single most confident option wins if 1 minus its confidence is below the limit.
+        Ties, sensitive decisions and required replies stay in your inbox. Automatic choices appear in History.
+      </p>
+    </form>
+  </details>;
+}
 
 // Use a plain link so listing questions never preloads transcript content.
 export function LatestMessageLink({ id, title }: { id: string; title: string }) {

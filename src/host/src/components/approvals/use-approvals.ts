@@ -1,6 +1,6 @@
 import { useSitePreferences } from '@/components/site-preferences';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ApprovalItem, HumanRequest } from '@/lib/approval/contract';
+import type { ApprovalItem, AutoPolicy, HumanRequest } from '@/lib/approval/contract';
 import { BREAK_GLASS_STORAGE_KEY, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import { readJsonResponse } from '@/lib/http';
 import { diagnosticMessage, errorCause } from '@/lib/logging';
@@ -10,6 +10,7 @@ import type { Preview } from './review';
 type Inbox = {
   component: { enabled: boolean; reason: string | null };
   items: ApprovalItem[];
+  auto_approval?: AutoPolicy;
 };
 type Request = { controller: AbortController; exclusive: boolean };
 const success = {
@@ -18,6 +19,8 @@ const success = {
   local: 'Approval closed the remote request. Continue on the original device.',
 };
 const guidance = new Map([
+  ['STALE_AUTO_POLICY', 'Auto-approval changed in another tab. Review the latest setting and save again.'],
+  ['REASON_REQUIRED', 'Enter a reason for this choice.'],
   ['STALE_REVISION', 'The agent revised this question. Review the new options before submitting again.'],
   ['NO_LONGER_OPEN', 'The question is no longer open. Check the latest decision and status.'],
   ['ALREADY_HANDLED', 'Someone already responded. Check the latest decision and status.'],
@@ -54,6 +57,7 @@ export function useApprovals(initialId: string) {
     const current = () => pending.current?.controller === controller;
     const timer = window.setTimeout(() => controller.abort(), 15000);
     const consequence = !action ? 'Unable to refresh questions'
+      : action.action === 'set_auto_approval' ? 'Unable to save auto-approval'
       : action.action === 'preview' ? 'Unable to preview recommendations' : 'Unable to verify the response';
     const moduleProcess = `Approval / ${action?.action ?? 'inbox'}`;
     const reject = action ? setError : setReadError;
@@ -162,6 +166,15 @@ export function useApprovals(initialId: string) {
     await refresh(false, true);
   }
 
+  async function changePolicy(policy: AutoPolicy) {
+    const saved = await request<{auto_approval:AutoPolicy}>({action:'set_auto_approval',...policy});
+    if (saved) {
+      setInbox(value=>value && {...value,auto_approval:saved.auto_approval});
+      setNotice(saved.auto_approval.enabled ? 'Auto-approval is on for new questions and revisions.' : 'Auto-approval is off.');
+    }
+    await refresh(false,true);
+  }
+
   async function reviewRecommendations(plan: ReviewPlan, scope: string) {
     const { rows, requested } = plan;
     if (!requested.length) return;
@@ -192,7 +205,7 @@ export function useApprovals(initialId: string) {
   }
 
   return {
-    inbox, busy, refreshing, error: readError || error, notice, preview, result, refresh, respond, reviewRecommendations, confirm,
+    inbox, busy, refreshing, error: readError || error, notice, preview, result, refresh, respond, changePolicy, reviewRecommendations, confirm,
     dismiss: () => { setNotice(''); setError(''); },
     close: () => { if (!busy) { setPreview(null); setResult(null); } },
   };
