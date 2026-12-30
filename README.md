@@ -130,7 +130,7 @@ suite uses the packaged sources and a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.9 is a dependency-free Node 22 library for ranking questions and checking proposed decisions. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.10 is a dependency-free Node 22 library for ranking questions and checking proposed decisions. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';
@@ -166,5 +166,5 @@ revision again before deployment. Package publication alone never deploys.
 
 Initialize the pinned [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
 with `git submodule update --init --checkout -- lib` before packaging.
-The core app uses the CDK controls for this component’s UI. This repository
-uses its offline verification script in `ci/verify.sh`. The host supplies React and the shared UI controls at build time. Standalone tests still work without the submodule.
+Jenkins runs `ci/verify.sh` on push. The host supplies React and the shared
+controls at build time. Standalone library checks need no submodule.
