@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import type { ApprovalItem, Question } from '../src/lib/approval/contract';
 import type { ApprovalFolderQuery, DemoReference } from '../src/lib/artifact-preview';
-import { question, ref, type Auth, type Binding, type Prompt } from './approval-fixtures';
+import { answer, question, ref, type Auth, type Binding, type Prompt } from './approval-fixtures';
 
 function pin(id:string, revision:number, option:string, html:string) {
   const sha256 = createHash('sha256').update(html).digest('hex');
@@ -59,6 +59,142 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     const {readApprovalPreview} = await import('../src/lib/approval/html-previews');
     return app.transaction(tx => readApprovalPreview(tx,reviewer(owner),p.id,p.task_id,pin));
   }
+
+  async function link(p: Prompt, project: string, userId = 'owner', isAdmin = true) {
+    const {db:app} = await import('../src/lib/db');
+    const {pinApprovalFolder} = await import('../src/extensions/approval/server');
+    return app.transaction(tx => pinApprovalFolder(tx,{...reviewer(userId),isAdmin},p.id,project));
+  }
+
+  it('requires a current admin owner for an explicit unowned project and keeps its original ownership class', async () => {
+    const raw = db(), p = await fresh(), id = await project(p,true);
+    await raw`UPDATE projects SET owner_user_id=NULL WHERE id=${id}`;
+    await item(agent({...body(p),...upload(p)}));
+    const taskOnly = await folders({approval:p.id});
+    expect(taskOnly).toMatchObject({folder:{project_id:null}});
+    expect(taskOnly).not.toHaveProperty('folder.pin_project');
+    expect(await link(p,id)).toBeNull();
+    await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
+    try {
+      const q = {...p,id:randomUUID()};
+      const attached = await item(agent({...body(q),...upload(q)}));
+      const pin = attached.question.options[0].demo!;
+      expect(attached.project_id).toBeNull();
+      expect(JSON.stringify(attached)).not.toContain(id);
+      expect(await folders({project:id})).toMatchObject({total:1,folders:[{id:q.id,project_id:id}]});
+      expect(await read(q,pin)).toMatchObject({content:tiny});
+      expect(await raw`SELECT project_id,legacy_unowned FROM approval_preview_projects WHERE approval_id=${q.id}`)
+        .toEqual([{project_id:id,legacy_unowned:true}]);
+      await ask(q,1);
+      const revise = {...q,action:'revise',revision:1,response:'Retained',question:attached.question};
+      async function hidden() {
+        expect(await folders({approval:q.id})).toBeNull();
+        expect(await folders({project:id})).toMatchObject({total:0});
+        expect(await read(q,pin)).toBeNull();
+        await reject(revise,'DEMO_UNAVAILABLE',409);
+        await reject({...revise,...upload(q,2)},'DEMO_UNAVAILABLE',409);
+      }
+      await raw`UPDATE users SET is_admin=false WHERE id='owner'`;
+      await hidden();
+      await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
+      await raw`UPDATE projects SET owner_user_id='owner' WHERE id=${id}`;
+      await hidden();
+      await raw`UPDATE projects SET owner_user_id='other' WHERE id=${id}`;
+      await hidden();
+      const foreign = {...p,id:randomUUID()};
+      await item(agent({...body(foreign),...upload(foreign)}));
+      expect(await folders({approval:foreign.id})).toMatchObject({folder:{project_id:null}});
+      expect(await link(foreign,id)).toBeNull();
+      await raw`UPDATE projects SET owner_user_id=NULL,archived=true WHERE id=${id}`;
+      await hidden();
+      await raw`UPDATE projects SET archived=false WHERE id=${id}`;
+      await raw`DELETE FROM task_projects WHERE task_id=${q.task_id} AND project_id=${id}`;
+      await hidden();
+      await raw`INSERT INTO task_projects(task_id,project_id) VALUES (${q.task_id},${id})`;
+      expect(await item(agent(revise))).toMatchObject({revision:2});
+    } finally { await raw`UPDATE users SET is_admin=false WHERE id='owner'`; }
+  });
+
+  it('links one task-only folder once, rechecks the chosen project and preserves its decision and pages', async () => {
+    const raw = db(), p = await fresh();
+    const original = await item(agent({...body(p),...upload(p)}));
+    const settled = await item(submit(answer(p)));
+    const before = await raw`SELECT * FROM approval_questions WHERE id=${p.id}`;
+    const pages = await raw`SELECT * FROM approval_html_previews WHERE approval_id=${p.id}`;
+    const id = await project(p,true), second = await project(p);
+    await raw`UPDATE projects SET owner_user_id=NULL WHERE id=${id}`;
+    await raw`UPDATE users SET is_admin=true WHERE id IN ('owner','other')`;
+    try {
+      expect(await folders({approval:p.id})).toMatchObject({folder:{project_id:null,pin_project:{id,name:id}}});
+      expect(await link(p,id,'other')).toBeNull();
+      expect(await link(p,id,'owner',false)).toBeNull();
+      expect(await link(p,second)).toBeNull();
+      const empty = {...p,id:randomUUID()};
+      await item(agent(body(empty)));
+      expect(await link(empty,id)).toBeNull();
+      await raw`UPDATE task_projects SET is_primary=(project_id=${second}) WHERE task_id=${p.task_id}`;
+      expect(await link(p,id)).toBeNull();
+      await raw`UPDATE task_projects SET is_primary=(project_id=${id}) WHERE task_id=${p.task_id}`;
+      await raw`UPDATE users SET component_preferences='{"contextapproval":false}' WHERE id='owner'`;
+      expect(await link(p,id)).toBeNull();
+      await raw`UPDATE users SET component_preferences='{}' WHERE id='owner'`;
+      expect(await raw`SELECT * FROM approval_preview_projects WHERE approval_id=${p.id}`).toHaveLength(0);
+      const [first,retry] = await Promise.all([link(p,id),link(p,id)]);
+      expect(first).toMatchObject({folder:{id:p.id,project_id:id,file_count:1}});
+      expect(first).not.toHaveProperty('folder.pin_project');
+      expect(retry).toEqual(first);
+      expect(await raw`SELECT project_id,legacy_unowned FROM approval_preview_projects WHERE approval_id=${p.id}`)
+        .toEqual([{project_id:id,legacy_unowned:true}]);
+      await raw`UPDATE task_projects SET is_primary=(project_id=${second}) WHERE task_id=${p.task_id}`;
+      expect(await link(p,id)).toEqual(first);
+      expect(await link(p,second)).toBeNull();
+      await raw`UPDATE users SET is_admin=false WHERE id='owner'`;
+      expect(await link(p,id)).toBeNull();
+      expect(await folders({approval:p.id})).toBeNull();
+      await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
+      expect(await item(poll(p))).toEqual(settled);
+      expect(await raw`SELECT * FROM approval_questions WHERE id=${p.id}`).toEqual(before);
+      expect(await raw`SELECT * FROM approval_html_previews WHERE approval_id=${p.id}`).toEqual(pages);
+      await raw`DELETE FROM task_projects WHERE task_id=${p.task_id} AND project_id=${id}`;
+      expect(await link(p,id)).toBeNull();
+      expect(await link(p,second)).toBeNull();
+      expect(await read(p,original.question.options[0].demo!)).toBeNull();
+      expect(await item(poll(p))).toEqual(settled);
+    } finally { await raw`UPDATE users SET is_admin=false,component_preferences='{}' WHERE id IN ('owner','other')`; }
+  });
+
+  it('rejects a proposed folder link after the original session moves to a project', async () => {
+    const raw = db(), moved = await fresh();
+    await item(agent({...body(moved),...upload(moved)}));
+    const target = await project(moved);
+    expect(await folders({approval:moved.id})).toMatchObject({folder:{pin_project:{id:target}}});
+    await raw`UPDATE sessions SET project_id=${target} WHERE id=${moved.session_id}`;
+    expect(await link(moved,target)).toBeNull();
+    expect(await folders({approval:moved.id})).toBeNull();
+  });
+
+  it('honors old history pins and never converts an owned project into an admin-only unowned pin', async () => {
+    const raw = db(), old = await fresh(), manual = {...old,id:randomUUID()};
+    await item(agent({...body(old),...upload(old)}));
+    await item(agent({...body(manual),...upload(manual)}));
+    const id = await project(old);
+    await raw`UPDATE approval_questions SET history=jsonb_set(history,'{0,preview_project_id}',to_jsonb(${id}::text))
+      WHERE id=${old.id}`;
+    expect(await folders({approval:old.id})).toMatchObject({folder:{project_id:id}});
+    expect(await link(old,id)).toBeNull();
+    expect(JSON.stringify(await item(poll(old)))).not.toContain(id);
+    expect(await link(manual,id,'owner',false)).toMatchObject({folder:{project_id:id}});
+    expect(await raw`SELECT legacy_unowned FROM approval_preview_projects WHERE approval_id=${manual.id}`)
+      .toEqual([{legacy_unowned:false}]);
+    await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
+    try {
+      await raw`UPDATE projects SET owner_user_id=NULL WHERE id=${id}`;
+      for (const q of [old,manual]) {
+        expect(await folders({approval:q.id})).toBeNull();
+        expect(await link(q,id)).toBeNull();
+      }
+    } finally { await raw`UPDATE users SET is_admin=false WHERE id='owner'`; }
+  });
 
   it('pins the task primary at first upload without moving the writer or its historical approvals', async () => {
     const raw = db(), prior = await fresh();
@@ -164,6 +300,14 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     await raw`UPDATE sessions SET project_id=${b} WHERE id=${assigned.session_id}`;
     expect(await item(agent({...body(assigned),...upload(assigned)}))).toMatchObject({project_id:b});
     expect(await folders({approval:assigned.id})).toMatchObject({folder:{project_id:b}});
+    expect(await link(assigned,b)).toBeNull();
+    await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
+    try {
+      await raw`UPDATE projects SET owner_user_id=NULL WHERE id=${b}`;
+      expect(await folders({approval:assigned.id})).toBeNull();
+      const another = {...assigned,id:randomUUID()};
+      await reject({...body(another),...upload(another)},'DEMO_UNAVAILABLE',409);
+    } finally { await raw`UPDATE users SET is_admin=false WHERE id='owner'`; }
   });
 
   it('rejects invalid UTF-8 before hashing an uploaded page', async () => {
