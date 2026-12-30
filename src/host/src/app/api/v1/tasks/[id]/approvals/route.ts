@@ -38,6 +38,7 @@ export async function GET(request: NextRequest, { params }: {params: {id: string
         return {
           id, state, title: question.title, at: decision?.at ?? updated_at,
           answer: choice?.label ?? decision?.choice_id ?? null,
+          ...(decision?.source==='auto_approval' && {automatic:true}),
         };
       });
       return { items, page, has_more: results.length > size };

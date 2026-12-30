@@ -5,6 +5,7 @@ import { accountDevice, type Connection } from '../plugin-auth';
 import { pluginConfigSchema } from '../plugin-contract';
 import { verifySessionWriterLock } from '../session-writer-lock';
 import { ApprovalError } from './component';
+import { answerAutomatically } from './reviewer';
 import { closedState, digest, item, rows, save, type Row, type Tx } from './store';
 import type { PluginRequest } from './contract';
 import { storeDemos, validatePreviews } from './html-previews';
@@ -101,6 +102,8 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
   if (b.action === 'create') {
     if (row.request_hash !== digest(b) || row.revision !== 1) throw new ApprovalError('REQUEST_ID_REUSED');
     if (created && row.state === 'open') {
+      const automatic = await answerAutomatically(tx,row);
+      if (automatic) return automatic;
       await tx.execute(sql`SELECT pcp_queue_notification('approval.requested',${b.id})`);
     }
     return item(row);
@@ -135,6 +138,8 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
       revision_label: label, source_revision: prior?.revision, source_label: prior?.label,
     });
     // The idempotent replay path above returns without queuing this revision again.
+    const automatic = await answerAutomatically(tx,row);
+    if (automatic) return automatic;
     await tx.execute(sql`SELECT pcp_queue_notification('approval.requested',${b.id})`);
     return revised;
   }

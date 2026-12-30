@@ -28,6 +28,47 @@ export function compareItems(a, b) {
     || a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
 }
 
+// Older clients use an option label or a request for text in the Reason
+// field instead of the explicit flags. These choices need an individual reply.
+const placeholder = /^(?:other|free[ -]?text|write[ -]?in|clarify|ask[ -]?(?:me|user)|specify|provide[ -]?(?:text|details|input)|none of the above)(?:$|[\s(:.,—-])/iu;
+const customReply = /^(?:manual|custom)(?:$|\s*[(:.,—-]| (?:answer|reply|value|url|path|input|text|review|approval)\b)/iu;
+const needsInput = /\b(?:in (?:the |your )?(?:reason|comments?|notes?)\b|(?:please )?(?:enter|type|specify|provide|write|paste|supply) (?:a |an |the |your )?(?:custom |specific |exact |new )?(?:answer|details|reason|name|value|text|url|path|email|address|input)\b|(?:reason|text|input) (?:is )?required\b|manual (?:approval|review) (?:only|required)\b)/iu;
+
+export function individualReview(question, choiceId) {
+  if (question?.impact !== 'normal' || question.manual_only || !Array.isArray(question.options)) return true;
+  const option = question.options.find(entry => entry?.id === choiceId);
+  if (choiceId != null) {
+    if (!option || typeof choiceId !== 'string' || option.requires_text ||
+        (option.label !== undefined && typeof option.label !== 'string')) return true;
+    const names = [choiceId.replaceAll(/[_-]/g,' '), option.label?.trim() ?? ''];
+    if (names.some(name => placeholder.test(name) || customReply.test(name))) return true;
+  }
+  return [question.title, question.how, question.why, question.context, option?.label, option?.advantage, option?.drawback]
+    .some(value => typeof value === 'string' && needsInput.test(value));
+}
+
+/** Read-only selection for a newly opened revision. The writer, ownership,
+ * account preference and delivery checks belong to the host transaction. */
+export function automaticChoice(question, threshold) {
+  if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1 ||
+      Number(threshold.toFixed(3)) !== threshold || uncertainty(question?.options) === null) return null;
+  const ids = new Set();
+  let best, tied = false;
+  for (const option of question.options) {
+    if (typeof option.id !== 'string' || !choicePattern.test(option.id) || ids.has(option.id) ||
+        typeof option.label !== 'string' || !option.label.trim()) return null;
+    ids.add(option.id);
+    if (!best || option.confidence > best.confidence) { best = option; tied = false; }
+    else if (option.confidence === best.confidence) tied = true;
+  }
+  // Compare with the decimal complement of the policy. Direct subtraction
+  // would incorrectly let a confidence of 0.8 pass a strict 0.2 limit.
+  const minimum = (1000 - Math.round(threshold * 1000)) / 1000;
+  if (!best || tied || best.confidence <= minimum || individualReview(question, best.id)) return null;
+  const places = String(best.confidence).split('.')[1]?.length ?? 0;
+  return {choice_id:best.id, confidence:best.confidence, uncertainty:Number((1-best.confidence).toFixed(places))};
+}
+
 function selectionKey(entry) {
   if (typeof entry?.id !== 'string' || !idPattern.test(entry.id) ||
       !Number.isSafeInteger(entry.revision) || entry.revision < 1 || entry.revision > 2147483647) {
@@ -54,6 +95,7 @@ function exclusion(item, selection, reviewing) {
     choices.add(option.id);
   }
   if (!choices.has(q.recommended_id)) return 'Invalid recommendation';
+  if (individualReview(q, q.recommended_id)) return 'Individual review required';
   if (reviewing && q.recommended_id !== selection.choice_id) return 'Recommendation changed';
   return null;
 }

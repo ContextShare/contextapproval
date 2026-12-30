@@ -10,12 +10,14 @@ const choice = z.object({
   id: choiceId, label: text(180), advantage: text(600), drawback: text(600),
   confidence: z.number().finite().nullable().optional(),
   demo: demoReference.optional(),
+  requires_text: z.boolean().optional(),
 }).strict();
 const storedQuestion = z.object({
   title: text(200), where: text(500), why: text(2000), how: text(2000), context: text(2000),
   evidence: z.array(text(300)).max(10).optional(),
   impact: z.enum(['normal', 'destructive', 'security']), urgency: z.enum(['normal', 'urgent']),
   options: z.array(choice).min(2).max(12), recommended_id: choiceId.nullable().optional(),
+  manual_only: z.boolean().optional(),
 }).strict().refine(q => {
   const ids = new Set(q.options.map(o => o.id));
   return ids.size === q.options.length && (!q.recommended_id || ids.has(q.recommended_id));
@@ -26,10 +28,19 @@ export type Question = z.infer<typeof storedQuestion>;
 export const questionSchema = storedQuestion.refine(q => uncertainty(q.options) !== null, {
   path: ['options'], message: 'Provide model confidence for every option, totaling one.',
 });
-export type Decision = { id: string; choice_id: string; reason: string; at: string };
+const autoPolicy = z.object({
+  enabled:z.boolean(),
+  threshold:z.number().finite().gt(0).max(1).refine(n=>Number(n.toFixed(3))===n),
+  version:z.number().int().min(0).max(2147483646),
+}).strict();
+export type AutoPolicy = z.infer<typeof autoPolicy>;
+export type AutoRecord = AutoPolicy & {confidence:number; uncertainty:number};
+export type Decision = { id: string; choice_id: string; reason: string; at: string;
+  source?: 'auto_approval'; auto_approval?: AutoRecord };
 export type HistoryEntry = {
   revision: number; at: string; actor: string; action: string; text: string | null; question?: Question;
   revision_label?: string; source_revision?: number; source_label?: string;
+  auto_approval?: AutoRecord;
 };
 export type ApprovalState = 'open' | 'clarification' | 'answered' | 'claimed' | 'consumed' |
   'local' | 'expired' | 'cancelled' | 'offline';
@@ -74,6 +85,7 @@ const selection = z.object(ref).strict();
 const recommendation = selection.extend({ choice_id: choiceId });
 const unique = (rows: {id: string}[]) => new Set(rows.map(r => r.id)).size === rows.length;
 export const humanSchema = z.discriminatedUnion('action', [
+  autoPolicy.extend({ action: z.literal('set_auto_approval') }),
   z.object({ ...ref, action: z.literal('answer'), choice_id: choiceId, reason: z.string().trim().max(2000).optional() }).strict(),
   z.object({ ...ref, action: z.literal('clarify'), text: text(2000), source_revision: sourceRevision }).strict(),
   z.object({ ...ref, action: z.literal('local') }).strict(),
@@ -83,4 +95,4 @@ export const humanSchema = z.discriminatedUnion('action', [
 export type HumanRequest = z.infer<typeof humanSchema>;
 export type Recommendation = z.infer<typeof recommendation>;
 
-export { uncertainty, compareItems } from '../contextapproval.mjs';
+export { uncertainty, compareItems, individualReview, automaticChoice } from '../contextapproval.mjs';

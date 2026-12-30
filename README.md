@@ -2,6 +2,46 @@
 
 Approvals owns the question inbox, task history, bridges, reviewer and waiter routes.
 
+## Automatic decisions
+
+Open **Auto-approval** on the Approvals page, enable **Auto-approve across all
+sessions**, set **Uncertainty below** and choose **Save**. The switch starts
+off. The setting follows your account across devices. Each new question or
+revision from an authorized, active waiter uses the setting in force when
+it arrives. Changing the setting leaves earlier questions and answers alone.
+
+The default limit is 0.5. Use 0.001 through 1 with up to three decimal
+places. A normal question qualifies only when one option has the highest
+confidence and its uncertainty (`1 − confidence`) is strictly below the
+limit. At 0.5, a confidence of 0.55 qualifies and 0.50 stays in the inbox.
+At 0.2, 0.80 stays in the inbox. Ties and incomplete scores need a reviewer.
+The recommendation affects bulk review. The inbox uses normalized entropy
+to rank questions. Neither affects automatic selection.
+
+Security-sensitive and destructive questions always need individual review.
+Clients can also mark a question `manual_only: true` or an option
+`requires_text: true`. A required reply needs a nonempty **Reason**. If the
+leading option needs a reply, the reviewer gets the question with all its
+choices. Automatic selection never substitutes a lower-scoring option.
+Older clients can use common English prompts such as “Other (specify)” or
+“Enter a name in the Reason field”. Detection of free text is best effort.
+Use the explicit fields for reliable enforcement. These restrictions also
+apply to bulk recommendations.
+
+History shows which choices were automatic, their confidence, uncertainty,
+threshold and policy version. The original agent receives the answer through
+the usual claim and acknowledgment flow. A retry returns the saved decision.
+An automatic decision skips the pending-question notification.
+
+An eligible owner signed in with OIDC receives `auto_approval` from
+`GET /api/v1/approvals`. The initial value is
+`{"enabled":false,"threshold":0.5,"version":0}`. To update it, send
+`{"action":"set_auto_approval","enabled":true,"threshold":0.5,"version":0}`
+to `POST /api/v1/approvals` with the browser session and CSRF header.
+Use the current version on every save. A stale version returns HTTP 409.
+Reload the latest setting before editing again. Core migration 074 stores
+the policy by owner. Each change is recorded in the audit log.
+
 ## Revisions and branches
 
 Use the **Revision** menu to inspect earlier option cards, demos, questions
@@ -79,18 +119,18 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.68 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.69 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
 [core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
 remain available for comparison. Make feature changes in this repository.
-Run `npm test` for the library. The core integration suite runs the host
-tests from the packaged sources against a disposable database.
+Jenkins runs the library and host checks on push. The core integration
+suite uses the packaged sources and a disposable database.
 
 ## Library entry point
 
-`@contextshare/contextapproval` 0.2.6 is a dependency-free Node 22 library for ranking questions and checking a proposed set of defaults. It works on a caller's already-authorized view.
+`@contextshare/contextapproval` 0.2.7 is a dependency-free Node 22 library for ranking questions and checking proposed decisions. It works on a caller's already-authorized view.
 
 ```js
 import { uncertainty, compareItems, previewDefaults, recheckDefaults } from '@contextshare/contextapproval';
@@ -105,12 +145,14 @@ if (eligible.length) {
 ```
 
 - `uncertainty` returns normalized Shannon entropy for 2–12 option confidences with a sum within 0.001 of one. Missing or inconsistent values return `null`. `compareItems` takes the scored rows and orders them by uncertainty descending, UTC ISO `created_at`, then ID.
+- `individualReview(question, choiceId)` identifies questions and choices that need individual review.
+- `automaticChoice(question, threshold)` returns `{choice_id, confidence, uncertainty}` for a qualifying option, or `null` when the question needs a reviewer.
 - `previewDefaults` takes 1–100 unique `{ id, revision }` references. Supply canonical UUIDs and positive integer revisions. Each visible item has an effective `state` and a `question` with `impact`, `recommended_id` and options with unique IDs. The result contains only `eligible` triples (ID, revision, choice ID) and `skipped` IDs with reasons.
 - `recheckDefaults` further restricts an exact list of eligible triples on fresh data. Changed, withdrawn, offline, sensitive and unreviewed items cannot enter the result.
 
 The algorithm entry point never saves, authorizes or submits a decision. The caller must authenticate, compute the effective state, verify an expiring preview against its exact list, and recheck permissions inside the transaction before committing. See the [host reviewer](src/host/src/lib/approval/reviewer.ts).
 
-Run `npm test` offline. Jenkins checks the package on each push to `main`. The archive and its checksum are build artifacts. The component job never accesses the production database.
+Jenkins checks the package on each push to `main`. The archive and its checksum are build artifacts. The component job never accesses the production database.
 
 ### Delivery
 
