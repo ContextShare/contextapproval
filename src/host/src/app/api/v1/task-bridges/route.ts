@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
@@ -26,14 +26,7 @@ async function handle(request: NextRequest, write: boolean) {
       // Serialize duplicate commands before checking the exact session again.
       // A sign-out or account restriction can take effect during body transfer.
       if (action) await tx.execute(sql`SELECT pg_advisory_xact_lock(53,hashtext(${owner}))`);
-      const [browser] = await tx.execute<{allowed: boolean; csrf_hash: string}>(sql`
-        WITH held AS MATERIALIZED (
-          SELECT w.csrf_hash,w.expires_at,
-            ${oidcMember()} AS allowed
-          FROM users u JOIN web_sessions w ON w.user_id=u.id
-          WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)} FOR SHARE OF u,w
-        )
-        SELECT csrf_hash,allowed FROM held WHERE expires_at>clock_timestamp()`);
+      const browser = await activeAccount(tx, owner, sha256Hex(cookie), 'share');
       if (!browser) throw new ApprovalError('SESSION_EXPIRED', 401);
       if (!browser.allowed) throw new ApprovalError('GROUP_REQUIRED', 403);
       if (!action) return listTaskBridges(tx, owner);
