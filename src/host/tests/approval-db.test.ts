@@ -5,9 +5,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { ApprovalItem, Question } from '../src/lib/approval/contract';
+import { htmlCases } from './approval-html-fixtures';
 
 import {
-  type Browser, type Auth, type Binding, type Prompt, type Preview, question, caps, credential, ref, answer, request, success
+  type Browser, type Auth, type Binding, type Prompt, type Preview, question, caps, credential, ref, answer, request, success, revisionCases
 } from './approval-fixtures';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
@@ -44,6 +45,7 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
     vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '0');
     vi.stubEnv('PCP_APPROVAL_ENABLED', 'true');
+    vi.stubEnv('PCP_ARTIFACTS_ENABLED', 'true');
     vi.stubEnv('PCP_STATS_ENABLED', 'true');
     vi.stubEnv('PCP_APP_URL', 'https://pcp.test');
     vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
@@ -476,6 +478,13 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     expect((await agent({...update, response: 'Stale correction'})).status).toBe(409);
     expect((await poll(p)).status).toBe(409);
     expect(await item(submit(answer(p, 'index', 2)))).toMatchObject({revision: 2, decision: {choice_id: 'index'}});
+  });
+
+  htmlCases({db:() => db,bind,body,agent,item,submit,poll,foreign});
+  revisionCases({
+    bind, open, body, agent, submit, item, poll, foreign,
+    attach: async (writer, task) => { await db`UPDATE sessions SET task_id=${task} WHERE id=${writer.session_id}`; },
+    archive: async p => { await db`UPDATE sessions SET archived=true WHERE id=${p.session_id}`; },
   });
 
   it('projects only closed board intervals per revision without acknowledgment or clarification latency', async () => {

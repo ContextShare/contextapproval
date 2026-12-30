@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
 import { parseDemo } from '../src/components/approvals/controls';
 import { questionSchema } from '../src/lib/approval/contract';
+import { exchanges, revisions } from '../src/lib/approval/revisions';
 import { RecommendationAction, ReviewRecommendations, ReviewResults } from '../src/components/approvals/review';
 import type { ApprovalItem } from '../src/lib/approval/contract';
 import { checkReview, completeReview, filterQuestions, nextQuestion, planReview, reviewVisible, type Review } from '../src/components/approvals/inbox';
@@ -187,6 +188,70 @@ describe('Approval review form', () => {
   const render = (question: ApprovalItem) => renderToStaticMarkup(React.createElement(QuestionDetail, {
     item: question, busy: false, respond: vi.fn(),
   }));
+
+  it('opens the private upload folder from history and removes preview controls on opt-out', async () => {
+    const settings = await import('../src/lib/use-component-settings');
+    const enabled = vi.spyOn(settings,'useComponentEnabled').mockReturnValue(true);
+    const state = vi.spyOn(settings,'useComponentSettingsState');
+    const row = item('9d997fb2-f6ad-4cdd-b193-ccce6e18b1c1',{state:'consumed'});
+    row.question.options[0].demo = {asset_id:'bd1866da-af96-8523-9b48-0bc6c8884444',version:1,sha256:'b'.repeat(64)};
+    try {
+      const component = {id:'contextartifacts' as const,available:true,preferred:true,enabled:true};
+      state.mockReturnValue({settings:{editable:true,components:[component]}});
+      const markup = render(row);
+      expect(markup).toContain('href="/artifacts?approval_folder='+row.id+'"');
+      expect(markup).toContain('Preview demo for SQL');
+      expect(render(item('plain'))).not.toContain('approval_folder');
+      enabled.mockReturnValue(false);
+      state.mockReturnValue({settings:{editable:true,components:[{...component,preferred:false,enabled:false}]}});
+      const hidden = render(row);
+      expect(hidden).not.toMatch(/approval_folder|Preview demo|Open in Artifacts/);
+      expect(hidden).toContain('Artifacts preview unavailable.');
+    } finally {state.mockRestore(); enabled.mockRestore();}
+  });
+
+  it('offers saved prompts in order and shows only questions and replies for the selected revision', () => {
+    const row = item('changes',{revision:3,revision_label:'1.1'});
+    const original = item('first').question;
+    original.title = 'Prior prompt';
+    original.options[0].demo = {asset_id:'bd1866da-af96-4523-9b48-0bc6c8884444', version:1, sha256:'a'.repeat(64)};
+    const base = {at:created, actor:'private-actor', revision:1};
+    row.history = [
+      {...base, action:'create', question:original, text:null},
+      {...base, action:'clarify', text:'Check budget.'},
+      {...base, revision:2, action:'revise', question:{...row.question, title:'Second'}, text:'Budget checked.'},
+      {...base, revision:2, action:'clarify', text:'Check time.', source_revision:1},
+      {...base, revision:3, revision_label:'1.1', action:'revise', question:row.question, text:'Time checked.', source_label:'1'},
+      {...base, revision:3, action:'ack', text:'private-decision-id'},
+    ];
+    const snapshots = revisions(row);
+    expect(snapshots.map(r=>r.label)).toEqual(['1.1','2','1']);
+    expect(snapshots[2].question).toEqual(original);
+    expect(exchanges(row,1)).toHaveLength(2);
+    expect(exchanges(row,2)).toEqual([{source:'1',result:'2',question:'Check budget.',answer:'Budget checked.'}]);
+    expect(exchanges(row,3)).toEqual([{source:'1',result:'1.1',question:'Check time.',answer:'Time checked.'}]);
+    const html = render(row);
+    expect(html).toMatch(/<select[^>]*aria-label="Revision"[^]*<option[^>]*value="3"[^>]*>Revision 1\.1<\/option>/);
+    expect(html).toContain('Branched from revision 1');
+    expect(html).toContain('Branch from revision 1.1');
+    expect(html).toContain('Check time.');
+    expect(html).toContain('Time checked.');
+    expect(html).not.toMatch(/Discussion and history|Check budget|Budget checked|private-actor|private-decision-id|Prior prompt|Preview demo/);
+    const closed = render({...row, state:'consumed',can_local:false});
+    expect(closed).toContain('source_id=changes and source_revision=3');
+    expect(closed).not.toMatch(/type="radio"|Submit choice|Request branch/);
+  });
+
+  it('keeps both branching paths unavailable until the waiter can take a new prompt', () => {
+    for (const state of ['clarification','answered','claimed','offline'] as const) {
+      expect(render(item('pending',{state}))).not.toContain('Branch from revision');
+    }
+    expect(render(item('legacy',{can_clarify:false}))).not.toContain('Branch from revision');
+    const deep = item('deep',{revision_label:'1' + '.1'.repeat(250)});
+    expect(render(deep)).not.toContain('Branch from revision');
+    expect(render(deep)).toContain('Ask for clarification');
+    expect(render({...deep,state:'consumed'})).not.toContain('Copy request');
+  });
 
   it('shows a scoped preview action even for one choice and explains why unavailable actions are disabled', () => {
     const action = (items: ApprovalItem[]) => renderToStaticMarkup(React.createElement(RecommendationAction, {
