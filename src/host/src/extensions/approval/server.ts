@@ -9,7 +9,7 @@ import type { Owner } from '@/lib/session-health/evidence';
 
 export { ownerApproval, localizePendingApprovals } from '@/lib/approval/preference';
 export { activeTaskBridges } from '@/lib/task-bridges';
-export { approvalFolders, readApprovalPreview } from '@/lib/approval/html-previews';
+export { approvalFolders, pinApprovalFolder, readApprovalPreview } from '@/lib/approval/html-previews';
 
 export async function actionable(tx: LifecycleTx, actor: Owner, ids: string[], enabled: boolean) {
   if (!enabled || !approvalComponent().enabled || !ids.length) return new Set<string>();

@@ -142,7 +142,7 @@ export async function inbox(tx: Tx, actor: UiActor, selected?: string) {
 }
 
 export async function save(tx: Tx, row: Row, actor: string, action: string, text: string | null = null,
-  metadata: Pick<StoredEntry, 'revision_label' | 'source_revision' | 'source_label' | 'preview_project_id'> = {}) {
+  metadata: Pick<HistoryEntry, 'revision_label' | 'source_revision' | 'source_label'> = {}) {
   const entry: StoredEntry = {
     at: new Date(row.now).toISOString(), revision: row.revision, actor, action, text, ...metadata,
     ...(action === 'revise' ? {question: row.question} : {}),

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { sql, type SQL } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import {
   approvalUpload, type ApprovalFolder, type ApprovalFolderData, type ApprovalFolderQuery,
   type DemoReference, type PreviewDocument,
 } from '@/lib/artifact-preview';
-import { componentEnabled } from '@/lib/component-settings';
+import { componentAvailable, componentEnabled } from '@/lib/component-settings';
+import { oidcMember } from '@/lib/oidc-access';
 import { visibleSessionsFilter } from '@/lib/session-access';
 import type { Owner } from '@/lib/session-health/evidence';
 import { approvalComponent, ApprovalError } from './component';
@@ -49,55 +50,75 @@ export function validatePreviews(b: Submission) {
   return pages;
 }
 
-// The immutable first upload records a private task-project pin. The
-// question's own project always stays equal to the writer session's project.
-const taskPin = sql`(jsonb_path_query_first(q.history,'$[*].preview_project_id') #>> '{}')`;
-const folderProject = sql`coalesce(q.project_id,${taskPin})`;
+// Session projects and historical pins always require the original owner.
+// New task links keep their ownership class even if the project later changes.
+const historyPin = sql`(jsonb_path_query_first(q.history,'$[*].preview_project_id') #>> '{}')`;
+const folderProject = sql`coalesce(q.project_id,${historyPin},a.project_id)`;
+const hasPages = sql`EXISTS (SELECT FROM approval_html_previews h WHERE h.approval_id=q.id)`;
+type Candidate = {id: string; name: string; legacy_unowned: boolean};
 
-// Require ownership even for an administrator. A task-derived project must
-// still be linked, but a later change of primary cannot move this folder.
-function activeProject(owner: SQL, task: SQL, id: SQL, fromSession: SQL) {
-  return sql`SELECT p.id,p.display_name FROM projects p
-    WHERE p.id=${id} AND p.owner_user_id=${owner} AND NOT p.archived
-      AND (${fromSession} OR EXISTS (SELECT FROM task_projects tp
-        WHERE tp.task_id=${task} AND tp.project_id=p.id FOR SHARE OF tp))
-    FOR SHARE OF p`;
+function unownedProject(admin: boolean) {
+  return sql`(p.owner_user_id IS NULL AND ${admin} AND u.is_admin AND ${oidcMember({strict:true})})`;
 }
 
-async function uploadProject(tx: Tx, owner: string, project: string | null, b: Submission) {
-  // The writer already holds the task and question locks. An earlier page
-  // without a pin is a task-only folder, including on older installations.
-  const [folder] = project === null && b.action === 'revise'
-    ? await tx.execute<{project_id:string | null}>(sql`SELECT ${taskPin} AS project_id
-      FROM approval_questions q WHERE q.id=${b.id}
-        AND EXISTS (SELECT FROM approval_html_previews h WHERE h.approval_id=q.id)`)
-    : [];
-  const first = project === null && !folder;
-  let id = project ?? folder?.project_id;
-  if (first) {
-    // Check ambiguity across all explicit links before considering access.
-    const [candidate,second] = await tx.execute<{project_id:string;is_primary:boolean}>(sql`
-      SELECT project_id,is_primary FROM task_projects WHERE task_id=${b.task_id}
-      ORDER BY is_primary DESC,project_id LIMIT 2 FOR SHARE`);
-    if (!candidate || (second && (!candidate.is_primary || second.is_primary))) return;
-    id = candidate.project_id;
-  }
-  if (id == null) return;
-  const [valid] = await tx.execute(activeProject(sql`${owner}`,sql`${b.task_id}`,sql`${id}`,sql`${project !== null}`));
-  if (!valid && !first) throw unavailable();
-  if (first && valid) return id;
+function folderScope(admin: boolean) {
+  return sql`
+    ${ownedQuestions()}
+    LEFT JOIN approval_preview_projects a ON a.approval_id=q.id
+      AND q.project_id IS NULL AND ${historyPin} IS NULL
+    LEFT JOIN LATERAL (
+      SELECT p.id,p.display_name FROM projects p
+      WHERE p.id=${folderProject} AND NOT p.archived
+        AND CASE WHEN a.legacy_unowned THEN ${unownedProject(admin)} ELSE p.owner_user_id=q.owner_id END
+        AND (q.project_id IS NOT NULL OR EXISTS (SELECT FROM task_projects tp
+          WHERE tp.task_id=q.task_id AND tp.project_id=p.id FOR SHARE OF tp))
+      FOR SHARE OF p
+    ) p ON true`;
+}
+
+// Check ambiguity across all explicit links before considering access. The
+// caller locks the task, so a board edit cannot replace the chosen primary.
+async function taskProject(tx: Tx, owner: string, task: string, admin: boolean) {
+  const [candidate,second] = await tx.execute<{project_id:string;is_primary:boolean}>(sql`
+    SELECT project_id,is_primary FROM task_projects WHERE task_id=${task}
+    ORDER BY is_primary DESC,project_id LIMIT 2 FOR SHARE`);
+  if (!candidate || (second && (!candidate.is_primary || second.is_primary))) return;
+  const [project] = await tx.execute<Candidate>(sql`
+    SELECT p.id,p.display_name AS name,p.owner_user_id IS NULL AS legacy_unowned
+    FROM projects p JOIN users u ON u.id=${owner}
+    WHERE p.id=${candidate.project_id} AND NOT p.archived
+      AND (p.owner_user_id=u.id OR ${unownedProject(admin)})
+    FOR SHARE OF p,u`);
+  return project;
+}
+
+async function attachProject(tx: Tx, approval: string, project: Candidate) {
+  await tx.execute(sql`INSERT INTO approval_preview_projects(approval_id,project_id,legacy_unowned)
+    VALUES (${approval},${project.id},${project.legacy_unowned})`);
+}
+
+async function uploadProject(tx: Tx, owner: string, b: Submission) {
+  // The writer holds the task, user and question locks. Resolve its owner's
+  // current admin role from the database, never from the plugin request.
+  const [folder] = await tx.execute<{project_id:string | null;has_pages:boolean}>(sql`
+    SELECT p.id AS project_id,${hasPages} AS has_pages ${folderScope(true)}
+    WHERE q.id=${b.id} AND q.owner_id=${owner} AND q.task_id=${b.task_id}
+      AND (${folderProject} IS NULL OR p.id IS NOT NULL)`);
+  if (!folder) throw unavailable();
+  // Earlier task-only folders can only be linked by explicit owner action.
+  if (!folder.has_pages && folder.project_id === null) return taskProject(tx,owner,b.task_id,true);
 }
 
 // Run only after reserving the approval or locking the live clarification.
 // Roll back every page together with the question if any reference fails.
-export async function storeDemos(tx: Tx, owner: string, project: string | null, b: Submission, pages: Map<string,Page>) {
+export async function storeDemos(tx: Tx, owner: string, b: Submission, pages: Map<string,Page>) {
   const refs = b.question.options.flatMap(({demo,id}) => demo && !pages.has(id) ? [{...demo,option_id:id}] : []);
   if (!refs.length && !pages.size) return;
   if (!await componentEnabled('contextartifacts',owner,tx)) throw unavailable();
-  let previewProject: string | undefined;
+  let previewProject: Candidate | undefined;
   if (pages.size || refs.some(approvalUpload)) {
     if (b.action === 'create' && !b.capabilities.includes('decision.wait.v1')) throw unavailable();
-    previewProject = await uploadProject(tx,owner,project,b);
+    previewProject = await uploadProject(tx,owner,b);
   }
   // An unchanged pin may come from an earlier revision of this exact
   // approval and option. A different branch request has a fresh ID.
@@ -121,19 +142,44 @@ export async function storeDemos(tx: Tx, owner: string, project: string | null, 
     SELECT ${b.id},${next(b)},option_id,asset_id,sha256,html
     FROM jsonb_to_recordset(${JSON.stringify([...pages.values()])}::jsonb)
       AS page(option_id text,asset_id uuid,sha256 text,html text)`);
-  return previewProject;
+  if (previewProject) await attachProject(tx,b.id,previewProject);
 }
 
 // The Artifacts route also checks and locks the signed-in browser and its
 // preferences. A project move, transfer or archive hides the old folder.
-function accessible(actor: Owner) {
-  return sql`
-    ${ownedQuestions()}
-    LEFT JOIN LATERAL (${activeProject(sql`q.owner_id`,sql`q.task_id`,folderProject,sql`q.project_id IS NOT NULL`)}) p ON true
-    WHERE q.owner_id=${actor.userId} AND (${folderProject} IS NULL OR p.id IS NOT NULL)
+function browserAccess(actor: Owner) {
+  return sql`q.owner_id=${actor.userId}
       AND u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb
       AND u.component_preferences->'contextartifacts' IS DISTINCT FROM 'false'::jsonb
       AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
+}
+
+function accessible(actor: Owner) {
+  return sql`${folderScope(actor.isAdmin)}
+    WHERE ${browserAccess(actor)} AND (${folderProject} IS NULL OR p.id IS NOT NULL)`;
+}
+
+// The Artifacts POST handler authenticates the browser and checks CSRF.
+// Lock before reading the association in a fresh statement. Concurrent
+// retries can observe the winner, but can never replace it or edit history.
+export async function pinApprovalFolder(tx: Tx, actor: Owner, approval: string, project: string): Promise<ApprovalFolderData | null> {
+  if (!approvalComponent().enabled || !componentAvailable('contextartifacts')) return null;
+  const [locked] = await tx.execute<{task_id:string}>(sql`
+    SELECT q.task_id ${ownedQuestions()}
+    WHERE ${browserAccess(actor)} AND ${oidcMember({strict:true})} AND q.id=${approval}::uuid
+      AND q.project_id IS NULL AND ${historyPin} IS NULL AND ${hasPages}
+    FOR SHARE OF sessions,t,u FOR UPDATE OF q`);
+  if (!locked) return null;
+  const [existing] = await tx.execute<{project_id:string}>(sql`
+    SELECT project_id FROM approval_preview_projects WHERE approval_id=${approval}::uuid`);
+  if (existing) {
+    if (existing.project_id !== project) return null;
+  } else {
+    const chosen = await taskProject(tx,actor.userId,locked.task_id,actor.isAdmin);
+    if (!chosen || chosen.id !== project) return null;
+    await attachProject(tx,approval,chosen);
+  }
+  return approvalFolders(tx,actor,{approval,page:1});
 }
 
 const filename = (revision: number, option: string) => 'revision-' + revision + '-' + option + '.html';
@@ -166,6 +212,10 @@ export async function approvalFolders(tx: Tx, actor: Owner, query: ApprovalFolde
     const [folder] = await tx.execute<ApprovalFolder>(sql`SELECT ${fields} ${accessible(actor)}
       AND q.id=${query.approval}::uuid FOR SHARE OF sessions,q,t,u`);
     if (!folder?.file_count) return null;
+    if (folder.project_id === null) {
+      const project = await taskProject(tx,actor.userId,folder.task_id,actor.isAdmin);
+      if (project) folder.pin_project = {id:project.id,name:project.name};
+    }
     const rows = await tx.execute<{
       revision:number; label:string; option_id:string; asset_id:string; sha256:string; size:number;
     }>(sql`
@@ -182,7 +232,7 @@ export async function approvalFolders(tx: Tx, actor: Owner, query: ApprovalFolde
   const limit = 20;
   const [result] = await tx.execute<{data:ApprovalFolderData}>(sql`
     WITH folders AS (SELECT ${fields},q.updated_at ${accessible(actor)}
-      AND EXISTS (SELECT 1 FROM approval_html_previews h WHERE h.approval_id=q.id)
+      AND ${hasPages}
       ${query.project ? sql`AND p.id=${query.project}` : sql``}
       ${query.task ? sql`AND q.task_id=${query.task}` : sql``}),
     bounds AS (SELECT count(*) AS total,
