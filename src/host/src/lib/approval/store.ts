@@ -9,8 +9,9 @@ import { ApprovalError } from './component';
 import { requestedSource, revisions } from './revisions';
 
 export type Tx = LifecycleTx;
+type StoredEntry = HistoryEntry & {lineage?: string; preview_project_id?: string};
 export type Row = Omit<ApprovalItem, 'can_local' | 'uncertainty' | 'history'> & {
-  history: (HistoryEntry & {lineage?: string})[];
+  history: StoredEntry[];
   owner_id: string; instance_id: string; request_hash: string;
   authorized: boolean; online: boolean; expired: boolean; now: string;
 };
@@ -114,7 +115,7 @@ export function item(row: Row): ApprovalItem {
   return {
     id, revision, session_id, task_id, project_id, device_id, agent, native_id, run_id,
     question, clarification, decision, can_clarify: can_clarify && revision < 32, state,
-    history: history.map(({lineage: _private, ...entry}) => entry),
+    history: history.map(({lineage: _private, preview_project_id: _project, ...entry}) => entry),
     revision_label: revisions(row)[0].label, ...(source && {clarification_source: source}),
     created_at: new Date(row.created_at).toISOString(), updated_at: new Date(row.updated_at).toISOString(),
     expires_at: new Date(row.expires_at).toISOString(), uncertainty: uncertainty(question.options),
@@ -141,8 +142,8 @@ export async function inbox(tx: Tx, actor: UiActor, selected?: string) {
 }
 
 export async function save(tx: Tx, row: Row, actor: string, action: string, text: string | null = null,
-  metadata: Pick<HistoryEntry, 'revision_label' | 'source_revision' | 'source_label'> = {}) {
-  const entry: HistoryEntry = {
+  metadata: Pick<StoredEntry, 'revision_label' | 'source_revision' | 'source_label' | 'preview_project_id'> = {}) {
+  const entry: StoredEntry = {
     at: new Date(row.now).toISOString(), revision: row.revision, actor, action, text, ...metadata,
     ...(action === 'revise' ? {question: row.question} : {}),
   };

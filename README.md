@@ -28,10 +28,19 @@ all pages together 40 KiB and the entire encoded request 64 KiB. Keep
 credentials and real user data out of examples.
 
 Choose **Approval folder** for the read-only `approval/<UUID>/` folder in
-Artifacts. The server uses the waiting session’s project, falling back
-to its task. Core migration 070 stores pages privately by approval,
-revision and option. Only the verified pin enters history and waiter
-responses. Reuse it for the same option on a later revision of that
+Artifacts. The waiting session’s project takes precedence. When the session
+has no project, the first HTML upload uses the task’s explicit primary
+project or its only linked project. The project must be active and owned
+by the reviewer. If no project qualifies, the folder stays with the task.
+
+Changing the primary project leaves existing folders in place. Removing
+the pinned task link, archiving the project or transferring it hides the
+folder and blocks preview reuse. The session and approval history stay
+in place. A fresh branch gets its own folder on its first upload.
+
+Core migration 070 stores pages privately by approval, revision and option.
+The project pin stays in server-only history. The waiter can reuse the
+verified demo reference for the same option on a later revision of that
 question. A new approval ID requires a fresh upload.
 
 An option can also pin a JSON or HTML demo in the current task’s private

@@ -77,12 +77,12 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
     created = Boolean(added);
     // Check only new writes so lost replies remain recoverable even when
     // the owner has since disabled Artifacts. Failure rolls back the insert.
-    if (created) await storeDemos(tx,owner,session.projectId,b,pages);
+    const preview_project_id = created ? await storeDemos(tx,owner,session.projectId,b,pages) : undefined;
     // Reserve the question ID before allocating a number. Retries cannot
     // consume a sibling number or change the original history entry.
-    if (created && source) {
-      const revision_label = await nextLabel(tx, source.lineage, source.source_label);
-      const entry = {...source, revision_label, revision:1, action:'create', actor, question:b.question, text:null};
+    if (created && (source || preview_project_id)) {
+      const revision_label = source ? await nextLabel(tx, source.lineage, source.source_label) : undefined;
+      const entry = {...source, preview_project_id, revision_label, revision:1, action:'create', actor, question:b.question, text:null};
       await tx.execute(sql`UPDATE approval_questions
         SET history=jsonb_build_array(${JSON.stringify(entry)}::jsonb || jsonb_build_object('at',created_at))
         WHERE id=${b.id}`);
@@ -122,7 +122,7 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
     if (!enabled) throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
     if (row.state !== 'clarification' || !row.can_clarify || row.revision >= 32)
       throw new ApprovalError('REVISION_NOT_REQUESTED');
-    await storeDemos(tx,owner,row.project_id,b,pages);
+    const preview_project_id = await storeDemos(tx,owner,row.project_id,b,pages);
     const prior = requestedSource(row);
     const current = revisions(row)[0].label;
     const parent = prior?.label ?? current.split('.').slice(0, -1).join('.');
@@ -132,7 +132,7 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
     row.question = b.question;
     row.state = 'open';
     const revised = await save(tx, row, actor, 'revise', b.response, {
-      revision_label: label, source_revision: prior?.revision, source_label: prior?.label,
+      revision_label: label, source_revision: prior?.revision, source_label: prior?.label, preview_project_id,
     });
     // The idempotent replay path above returns without queuing this revision again.
     await tx.execute(sql`SELECT pcp_queue_notification('approval.requested',${b.id})`);

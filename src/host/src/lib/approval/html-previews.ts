@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import {
   approvalUpload, type ApprovalFolder, type ApprovalFolderData, type ApprovalFolderQuery,
   type DemoReference, type PreviewDocument,
@@ -49,19 +49,55 @@ export function validatePreviews(b: Submission) {
   return pages;
 }
 
+// The immutable first upload records a private task-project pin. The
+// question's own project always stays equal to the writer session's project.
+const taskPin = sql`(jsonb_path_query_first(q.history,'$[*].preview_project_id') #>> '{}')`;
+const folderProject = sql`coalesce(q.project_id,${taskPin})`;
+
+// Require ownership even for an administrator. A task-derived project must
+// still be linked, but a later change of primary cannot move this folder.
+function activeProject(owner: SQL, task: SQL, id: SQL, fromSession: SQL) {
+  return sql`SELECT p.id,p.display_name FROM projects p
+    WHERE p.id=${id} AND p.owner_user_id=${owner} AND NOT p.archived
+      AND (${fromSession} OR EXISTS (SELECT FROM task_projects tp
+        WHERE tp.task_id=${task} AND tp.project_id=p.id FOR SHARE OF tp))
+    FOR SHARE OF p`;
+}
+
+async function uploadProject(tx: Tx, owner: string, project: string | null, b: Submission) {
+  // The writer already holds the task and question locks. An earlier page
+  // without a pin is a task-only folder, including on older installations.
+  const [folder] = project === null && b.action === 'revise'
+    ? await tx.execute<{project_id:string | null}>(sql`SELECT ${taskPin} AS project_id
+      FROM approval_questions q WHERE q.id=${b.id}
+        AND EXISTS (SELECT FROM approval_html_previews h WHERE h.approval_id=q.id)`)
+    : [];
+  const first = project === null && !folder;
+  let id = project ?? folder?.project_id;
+  if (first) {
+    // Check ambiguity across all explicit links before considering access.
+    const [candidate,second] = await tx.execute<{project_id:string;is_primary:boolean}>(sql`
+      SELECT project_id,is_primary FROM task_projects WHERE task_id=${b.task_id}
+      ORDER BY is_primary DESC,project_id LIMIT 2 FOR SHARE`);
+    if (!candidate || (second && (!candidate.is_primary || second.is_primary))) return;
+    id = candidate.project_id;
+  }
+  if (id == null) return;
+  const [valid] = await tx.execute(activeProject(sql`${owner}`,sql`${b.task_id}`,sql`${id}`,sql`${project !== null}`));
+  if (!valid && !first) throw unavailable();
+  if (first && valid) return id;
+}
+
 // Run only after reserving the approval or locking the live clarification.
 // Roll back every page together with the question if any reference fails.
 export async function storeDemos(tx: Tx, owner: string, project: string | null, b: Submission, pages: Map<string,Page>) {
   const refs = b.question.options.flatMap(({demo,id}) => demo && !pages.has(id) ? [{...demo,option_id:id}] : []);
   if (!refs.length && !pages.size) return;
   if (!await componentEnabled('contextartifacts',owner,tx)) throw unavailable();
+  let previewProject: string | undefined;
   if (pages.size || refs.some(approvalUpload)) {
     if (b.action === 'create' && !b.capabilities.includes('decision.wait.v1')) throw unavailable();
-    if (project !== null) {
-      const [owned] = await tx.execute(sql`SELECT 1 FROM projects
-        WHERE id=${project} AND owner_user_id=${owner} AND NOT archived FOR SHARE`);
-      if (!owned) throw unavailable();
-    }
+    previewProject = await uploadProject(tx,owner,project,b);
   }
   // An unchanged pin may come from an earlier revision of this exact
   // approval and option. A different branch request has a fresh ID.
@@ -85,6 +121,7 @@ export async function storeDemos(tx: Tx, owner: string, project: string | null, 
     SELECT ${b.id},${next(b)},option_id,asset_id,sha256,html
     FROM jsonb_to_recordset(${JSON.stringify([...pages.values()])}::jsonb)
       AS page(option_id text,asset_id uuid,sha256 text,html text)`);
+  return previewProject;
 }
 
 // The Artifacts route also checks and locks the signed-in browser and its
@@ -92,8 +129,8 @@ export async function storeDemos(tx: Tx, owner: string, project: string | null, 
 function accessible(actor: Owner) {
   return sql`
     ${ownedQuestions()}
-    LEFT JOIN projects p ON p.id=q.project_id AND p.owner_user_id=q.owner_id AND NOT p.archived
-    WHERE q.owner_id=${actor.userId} AND (q.project_id IS NULL OR p.id IS NOT NULL)
+    LEFT JOIN LATERAL (${activeProject(sql`q.owner_id`,sql`q.task_id`,folderProject,sql`q.project_id IS NOT NULL`)}) p ON true
+    WHERE q.owner_id=${actor.userId} AND (${folderProject} IS NULL OR p.id IS NOT NULL)
       AND u.component_preferences->'contextapproval' IS DISTINCT FROM 'false'::jsonb
       AND u.component_preferences->'contextartifacts' IS DISTINCT FROM 'false'::jsonb
       AND (${visibleSessionsFilter(actor) ?? sql`true`})`;
@@ -123,7 +160,7 @@ export async function readApprovalPreview(tx: Tx, actor: Owner, approval: string
 export async function approvalFolders(tx: Tx, actor: Owner, query: ApprovalFolderQuery): Promise<ApprovalFolderData | null> {
   if (!approvalComponent().enabled) return null;
   const fields = sql`q.id,q.question->>'title' AS title,q.task_id,t.title AS task_title,
-    q.project_id,p.display_name AS project_name,
+    p.id AS project_id,p.display_name AS project_name,
     (SELECT count(*)::int FROM approval_html_previews h WHERE h.approval_id=q.id) AS file_count`;
   if (query.approval) {
     const [folder] = await tx.execute<ApprovalFolder>(sql`SELECT ${fields} ${accessible(actor)}
@@ -146,7 +183,7 @@ export async function approvalFolders(tx: Tx, actor: Owner, query: ApprovalFolde
   const [result] = await tx.execute<{data:ApprovalFolderData}>(sql`
     WITH folders AS (SELECT ${fields},q.updated_at ${accessible(actor)}
       AND EXISTS (SELECT 1 FROM approval_html_previews h WHERE h.approval_id=q.id)
-      ${query.project ? sql`AND q.project_id=${query.project}` : sql``}
+      ${query.project ? sql`AND p.id=${query.project}` : sql``}
       ${query.task ? sql`AND q.task_id=${query.task}` : sql``}),
     bounds AS (SELECT count(*) AS total,
       least(${query.page}::int,greatest(1,ceil(count(*)::numeric/${limit})))::int AS page FROM folders),
