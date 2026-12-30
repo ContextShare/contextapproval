@@ -3,6 +3,9 @@ import { boundedText } from '../bounded-body';
 import { LifecycleError } from '../session-writer-lock';
 import { ApprovalError } from './component';
 
+// Match the adapter's PCP token formats even next to Markdown underscores.
+const pcpCredential = /pcp(?:[bcims]|_cgpt)_[0-9a-f]{16,}/iu;
+
 export const reply = (body: unknown, status = 200) =>
   NextResponse.json(body, {status, headers: {'Cache-Control':'private, no-store'}});
 
@@ -12,7 +15,7 @@ const unsafe = /[\u0000\uD800-\uDFFF]|-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY----
 
 export async function readBody(request: Request) {
   const body = await boundedText(request, 65536, {strictUtf8:true}).then(raw => JSON.parse(raw, (key, value) => {
-    if (typeof value === 'string' && unsafe.test(value)) {
+    if (typeof value === 'string' && (pcpCredential.test(value) || unsafe.test(value))) {
       if (key === 'html') throw new ApprovalError('INVALID_PREVIEW',400);
       throw new Error('UNSAFE_TEXT');
     }

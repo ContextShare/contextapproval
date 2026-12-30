@@ -55,7 +55,7 @@ export async function latestContext(tx: Tx, actor: UiActor, cookieHash: string, 
   }};
 }
 
-export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActor, lock = false,
+export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActor, lock: 'share' | 'update' | false = false,
   page?: {limit: number; offset: number}) {
   const visibility = actor ? visibleSessionsFilter(actor) : undefined;
   return tx.execute<Row>(sql`
@@ -77,7 +77,8 @@ export async function rows(tx: Tx, owner: string, predicate: SQL, actor?: UiActo
     WHERE q.owner_id=${owner} AND (${predicate}) AND (${visibility ?? sql`true`})
     ${page ? sql`ORDER BY coalesce((q.decision->>'at')::timestamptz,q.updated_at) DESC, q.id
       LIMIT ${page.limit} OFFSET ${page.offset}` : sql``}
-    ${lock ? sql`FOR UPDATE OF q FOR SHARE OF u` : sql``}`);
+    ${lock === 'share' ? sql`FOR SHARE OF sessions,q,u`
+      : lock === 'update' ? sql`FOR UPDATE OF q FOR SHARE OF u` : sql``}`);
 }
 
 // Lock in the same order as the writer. Then use a fresh statement snapshot:
@@ -97,12 +98,18 @@ export async function humanRow(tx: Tx, actor: UiActor, id: string) {
   return row;
 }
 
+// The inbox and historical branches must agree even when ending a writer
+// run leaves the stored question unchanged. A lease timeout alone is temporary.
+export function closedState(row: Row) {
+  if (row.state === 'local' || row.state === 'cancelled' || row.state === 'consumed') return row.state;
+  if (row.expired) return 'expired';
+  if (!row.authorized) return 'cancelled';
+}
+
 export function item(row: Row): ApprovalItem {
   const { id, revision, session_id, task_id, project_id, device_id, agent, native_id, run_id,
     question, clarification, decision, can_clarify, history } = row;
-  const terminal = ['local','cancelled','consumed'].includes(row.state);
-  const state = terminal ? row.state : row.expired ? 'expired' : !row.authorized ? 'cancelled'
-    : !row.online && !decision ? 'offline' : row.state;
+  const state = closedState(row) ?? (!row.online && !decision ? 'offline' : row.state);
   const source = state === 'clarification' && requestedSource(row);
   return {
     id, revision, session_id, task_id, project_id, device_id, agent, native_id, run_id,

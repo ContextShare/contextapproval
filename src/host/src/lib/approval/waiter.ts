@@ -5,7 +5,7 @@ import { accountDevice, type Connection } from '../plugin-auth';
 import { pluginConfigSchema } from '../plugin-contract';
 import { verifySessionWriterLock } from '../session-writer-lock';
 import { ApprovalError } from './component';
-import { digest, item, ownedQuestions, rows, save, type Row, type Tx } from './store';
+import { closedState, digest, item, rows, save, type Row, type Tx } from './store';
 import type { PluginRequest } from './contract';
 import { storeDemos, validatePreviews } from './html-previews';
 import { canBranchFrom, requestedSource, revisions } from './revisions';
@@ -27,12 +27,8 @@ async function nextLabel(tx: Tx, root: string, parent: string) {
 // Recheck the source binding even on a lost create reply. Do not send a
 // different session's question, history or ID to the new waiter.
 async function branchSource(tx: Tx, owner: string, task: string, id: string, revision: number) {
-  const [row] = await tx.execute<Row>(sql`
-    SELECT q.id,q.revision,q.history,q.question ${ownedQuestions()}
-    WHERE q.id=${id} AND q.task_id=${task} AND q.owner_id=${owner}
-      AND (q.state IN ('consumed','cancelled','local') OR q.expires_at<=clock_timestamp())
-    FOR SHARE OF sessions,q,u`);
-  const snapshot = row && revisions(row).find(r => r.revision === revision);
+  const [row] = await rows(tx, owner, sql`q.id=${id} AND q.task_id=${task}`, undefined, 'share');
+  const snapshot = row && closedState(row) && revisions(row).find(r => r.revision === revision);
   if (!snapshot || !canBranchFrom(snapshot.label)) throw new ApprovalError('BRANCH_SOURCE_UNAVAILABLE', 409,
     'Choose a closed question and revision from this task.');
   return {lineage: lineage(row), source_revision: revision, source_label: snapshot.label};
@@ -94,7 +90,7 @@ export async function waiter(tx: Tx, instance: Connection, b: PluginRequest, ena
   }
 
   const [row] = await rows(tx, owner, sql`q.id=${b.id} AND q.session_id=${session.id} AND q.task_id=${b.task_id}
-    AND q.run_id=${b.run_id} AND q.instance_id=${instance.id} AND lower(q.native_id)=${b.native_id}`, undefined, true);
+    AND q.run_id=${b.run_id} AND q.instance_id=${instance.id} AND lower(q.native_id)=${b.native_id}`, undefined, 'update');
   if (!row && !enabled && b.action === 'create') throw new ApprovalError('LOCAL_ACTION_REQUIRED', 503);
   if (!row || !row.authorized || !row.online) throw denied();
   if (row.expired) throw new ApprovalError('WAIT_EXPIRED');
