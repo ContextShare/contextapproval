@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
+import { Pager } from '@cdk/pager';
 import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import type { TaskBridge, TaskBridgeList } from '@/lib/task-bridge-contract';
 import { input, link, primary, quiet, secondary } from './controls';
@@ -13,6 +14,11 @@ type Change =
 const endpoint = '/api/v1/task-bridges';
 const pageSize = 4;
 const labels = { pending: 'Pending review', approved: 'Active', denied: 'Denied', revoked: 'Revoked', invalidated: 'Invalidated' };
+
+export function bridgePage<T>(rows:T[], requested:number) {
+  const page = Math.max(1, Math.min(requested, Math.ceil(rows.length / pageSize)));
+  return {page, visible:rows.slice((page - 1) * pageSize, page * pageSize)};
+}
 
 function useHistoryAccess(refreshKey: number) {
   const [data, setData] = useState<TaskBridgeList | null>(null);
@@ -175,7 +181,8 @@ export function TaskHistoryAccess({ taskId, bridgeId, manageOnly = false, refres
 }) {
   const { data, error, notice, busy, load } = useHistoryAccess(refreshKey);
   const [expanded, setExpanded] = useState(!!bridgeId);
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useState(1);
+  const results = useRef<HTMLDivElement>(null);
   const [filter, setFilter] = useState('');
   const panel = useId();
   const tasks = new Map(data?.tasks.map(task => [task.id, task] as const));
@@ -189,11 +196,9 @@ export function TaskHistoryAccess({ taskId, bridgeId, manageOnly = false, refres
   const query = long ? filter.trim().toLowerCase() : '';
   const found = query ? rows.filter(row => [row.reader_task_id, row.source_task_id]
     .some(id => (id + ' ' + tasks.get(id)?.title).toLowerCase().includes(query))) : rows;
-  const pages = Math.max(1, Math.ceil(found.length / pageSize));
-  const current = Math.min(page, pages - 1);
-  const visible = found.slice(current * pageSize, (current + 1) * pageSize);
+  const {page:current, visible} = bridgePage(found, page);
   const saveRequest = (change: Change) => {
-    setPage(0);
+    setPage(1);
     setFilter('');
     void load(change);
   };
@@ -222,13 +227,14 @@ export function TaskHistoryAccess({ taskId, bridgeId, manageOnly = false, refres
         {reader && enabled && <RequestAccess reader={reader} tasks={tasks} rows={rows} busy={busy} save={saveRequest} />}
         {long && <div className="space-y-2 border-t border-slate-200 pt-3 dark:border-slate-700">
           <input type="search" aria-label="Filter task bridges" className={input} placeholder="Reader or source" maxLength={200}
-            value={filter} onChange={event => { setFilter(event.target.value); setPage(0); }} />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <button type="button" className={secondary} disabled={!current} onClick={() => setPage(current - 1)}>Previous</button>
-            <span role="status" className={quiet}>{found.length ? `Page ${current + 1} of ${pages}` : 'No matches'}</span>
-            <button type="button" className={secondary} disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>Next</button>
-          </div>
+            value={filter} onChange={event => { setFilter(event.target.value); setPage(1); }} />
+          {found.length <= pageSize ? <p role="status" className={quiet}>
+            {found.length ? found.length + (found.length === 1 ? ' match' : ' matches') : 'No matches'}
+          </p> : <Pager label="Task bridge" page={current} total={found.length} limit={pageSize}
+            compact={false} busy={busy} buttonClassName={secondary}
+            change={next => { results.current?.focus({preventScroll:true}); setPage(next); }} />}
         </div>}
+        <div ref={results} tabIndex={-1} role="group" aria-label="Task bridge results" className="min-w-0 space-y-3 empty:hidden">
         {visible.map(row => {
           const from = tasks.get(row.reader_task_id);
           const to = tasks.get(row.source_task_id);
@@ -251,6 +257,7 @@ export function TaskHistoryAccess({ taskId, bridgeId, manageOnly = false, refres
             </div>
           </article>;
         })}
+        </div>
       </>}
     </div>
   </section>;
