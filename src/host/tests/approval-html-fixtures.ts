@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
-import type postgres from 'postgres';
-import type { ApprovalItem, Question } from '../src/lib/approval/contract';
 import type { ApprovalFolderQuery, DemoReference } from '../src/lib/artifact-preview';
-import { answer, question, ref, type Auth, type Binding, type Prompt } from './approval-fixtures';
+import { answer, body, branchBody, clarify, newPrompt, question, type ApprovalWorkflow, type Prompt } from './approval-fixtures';
 
 function pin(id:string, revision:number, option:string, html:string) {
   const sha256 = createHash('sha256').update(html).digest('hex');
@@ -22,20 +20,15 @@ function upload(p:Prompt, revision = 1, html = tiny) {
   return {question:{...question,options},previews:[{option_id:first.id,html}]};
 }
 
-export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
-  db: () => ReturnType<typeof postgres>;
-  bind: (auth?:string) => Promise<Binding>;
-  body: (p: Prompt, changes?:Partial<Question>) => object;
-  agent: (b:object, auth?:Auth) => Promise<Response>;
-  item: (r:Promise<Response>) => Promise<ApprovalItem>;
-  submit: (b:object) => Promise<Response>;
-  poll: (p:Prompt, revision?:number) => Promise<Response>;
-  foreign: string;
-}) {
-  const fresh = async () => ({...await bind(),id:randomUUID()});
-  const ask = (p:Prompt,revision:number,source_revision?:number) => item(submit({
-    ...ref(p,revision),action:'clarify',text:'Please adjust.',source_revision,
-  }));
+const createWithPreview = (p: Prompt, source?: Prompt) => ({
+  ...(source ? branchBody(p, source) : body(p)), ...upload(p),
+});
+
+export function htmlCases({clients, bind, agent, item, submit, poll, foreign, concurrentRetries}: ApprovalWorkflow) {
+  const db = () => clients().db;
+  const fresh = async () => newPrompt(await bind());
+  const ask = (p: Prompt, revision: number, source_revision?: number) =>
+    item(submit(clarify(p, 'Please adjust.', revision, source_revision)));
   async function reject(payload:object, code = 'INVALID_PREVIEW', status = 400) {
     const res = await agent(payload);
     expect(await res.json()).toMatchObject({code});
@@ -66,18 +59,26 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     return app.transaction(tx => pinApprovalFolder(tx,{...reviewer(userId),isAdmin},p.id,project));
   }
 
+  async function expectHidden(revise: Prompt & {revision: number}, projectId: string, pin: DemoReference) {
+    expect(await folders({approval:revise.id})).toBeNull();
+    expect(await folders({project:projectId})).toMatchObject({total:0});
+    expect(await read(revise,pin)).toBeNull();
+    await reject(revise,'DEMO_UNAVAILABLE',409);
+    await reject({...revise,...upload(revise,revise.revision+1)},'DEMO_UNAVAILABLE',409);
+  }
+
   it('requires a current admin owner for an explicit unowned project and keeps its original ownership class', async () => {
     const raw = db(), p = await fresh(), id = await project(p,true);
     await raw`UPDATE projects SET owner_user_id=NULL WHERE id=${id}`;
-    await item(agent({...body(p),...upload(p)}));
+    await item(agent(createWithPreview(p)));
     const taskOnly = await folders({approval:p.id});
     expect(taskOnly).toMatchObject({folder:{project_id:null}});
     expect(taskOnly).not.toHaveProperty('folder.pin_project');
     expect(await link(p,id)).toBeNull();
     await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
     try {
-      const q = {...p,id:randomUUID()};
-      const attached = await item(agent({...body(q),...upload(q)}));
+      const q = newPrompt(p);
+      const attached = await item(agent(createWithPreview(q)));
       const pin = attached.question.options[0].demo!;
       expect(attached.project_id).toBeNull();
       expect(JSON.stringify(attached)).not.toContain(id);
@@ -87,13 +88,7 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
         .toEqual([{project_id:id,legacy_unowned:true}]);
       await ask(q,1);
       const revise = {...q,action:'revise',revision:1,response:'Retained',question:attached.question};
-      async function hidden() {
-        expect(await folders({approval:q.id})).toBeNull();
-        expect(await folders({project:id})).toMatchObject({total:0});
-        expect(await read(q,pin)).toBeNull();
-        await reject(revise,'DEMO_UNAVAILABLE',409);
-        await reject({...revise,...upload(q,2)},'DEMO_UNAVAILABLE',409);
-      }
+      const hidden = () => expectHidden(revise, id, pin);
       await raw`UPDATE users SET is_admin=false WHERE id='owner'`;
       await hidden();
       await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
@@ -101,8 +96,8 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
       await hidden();
       await raw`UPDATE projects SET owner_user_id='other' WHERE id=${id}`;
       await hidden();
-      const foreign = {...p,id:randomUUID()};
-      await item(agent({...body(foreign),...upload(foreign)}));
+      const foreign = newPrompt(p);
+      await item(agent(createWithPreview(foreign)));
       expect(await folders({approval:foreign.id})).toMatchObject({folder:{project_id:null}});
       expect(await link(foreign,id)).toBeNull();
       await raw`UPDATE projects SET owner_user_id=NULL,archived=true WHERE id=${id}`;
@@ -117,7 +112,7 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
 
   it('links one task-only folder once, rechecks the chosen project and preserves its decision and pages', async () => {
     const raw = db(), p = await fresh();
-    const original = await item(agent({...body(p),...upload(p)}));
+    const original = await item(agent(createWithPreview(p)));
     const settled = await item(submit(answer(p)));
     const before = await raw`SELECT * FROM approval_questions WHERE id=${p.id}`;
     const pages = await raw`SELECT * FROM approval_html_previews WHERE approval_id=${p.id}`;
@@ -129,7 +124,7 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
       expect(await link(p,id,'other')).toBeNull();
       expect(await link(p,id,'owner',false)).toBeNull();
       expect(await link(p,second)).toBeNull();
-      const empty = {...p,id:randomUUID()};
+      const empty = newPrompt(p);
       await item(agent(body(empty)));
       expect(await link(empty,id)).toBeNull();
       await raw`UPDATE task_projects SET is_primary=(project_id=${second}) WHERE task_id=${p.task_id}`;
@@ -165,7 +160,7 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
 
   it('rejects a proposed folder link after the original session moves to a project', async () => {
     const raw = db(), moved = await fresh();
-    await item(agent({...body(moved),...upload(moved)}));
+    await item(agent(createWithPreview(moved)));
     const target = await project(moved);
     expect(await folders({approval:moved.id})).toMatchObject({folder:{pin_project:{id:target}}});
     await raw`UPDATE sessions SET project_id=${target} WHERE id=${moved.session_id}`;
@@ -174,9 +169,9 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
   });
 
   it('honors old history pins and never converts an owned project into an admin-only unowned pin', async () => {
-    const raw = db(), old = await fresh(), manual = {...old,id:randomUUID()};
-    await item(agent({...body(old),...upload(old)}));
-    await item(agent({...body(manual),...upload(manual)}));
+    const raw = db(), old = await fresh(), manual = newPrompt(old);
+    await item(agent(createWithPreview(old)));
+    await item(agent(createWithPreview(manual)));
     const id = await project(old);
     await raw`UPDATE approval_questions SET history=jsonb_set(history,'{0,preview_project_id}',to_jsonb(${id}::text))
       WHERE id=${old.id}`;
@@ -201,8 +196,8 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     await item(agent(body(prior)));
     const history = await item(agent({...prior,action:'cancel',revision:1}));
     const primary = await project(prior,true), other = await project(prior);
-    const p = {...prior,id:randomUUID()};
-    const create = {...body(p),...upload(p),source_id:prior.id,source_revision:1};
+    const p = newPrompt(prior);
+    const create = createWithPreview(p, prior);
     const first = await item(agent(create));
     expect(first).toMatchObject({project_id:null,revision_label:'1.1'});
     expect(JSON.stringify(first)).not.toContain(primary);
@@ -224,8 +219,8 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     expect(next.project_id).toBeNull();
     expect(await folders({approval:p.id})).toMatchObject({folder:{...expected,file_count:2}});
     await item(agent({...p,action:'cancel',revision:2}));
-    const branch = {...p,id:randomUUID()};
-    await item(agent({...body(branch),source_id:p.id,source_revision:1,...upload(branch)}));
+    const branch = newPrompt(p);
+    await item(agent(createWithPreview(branch, p)));
     expect(await folders({approval:branch.id})).toMatchObject({folder:{project_id:other}});
     expect(await item(poll(prior))).toEqual(history);
   });
@@ -241,12 +236,8 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     await ask(p,2);
     const reuse = {...p,action:'revise',revision:2,response:'Keep this',question:first.question};
     async function hidden() {
-      expect(await folders({approval:p.id})).toBeNull();
-      expect(await folders({project:id})).toMatchObject({total:0});
+      await expectHidden(reuse, id, pin);
       expect(await folders({task:p.task_id})).toMatchObject({total:0});
-      expect(await read(p,pin)).toBeNull();
-      await reject(reuse,'DEMO_UNAVAILABLE',409);
-      await reject({...reuse,...upload(p,3)},'DEMO_UNAVAILABLE',409);
       expect(await item(poll(p,2))).toMatchObject({state:'clarification',revision:2});
     }
     await raw`UPDATE projects SET archived=true WHERE id=${id}`;
@@ -265,12 +256,12 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
 
   it('keeps task-only folders unassigned and honors the waiting session project over explicit links', async () => {
     const raw = db(), p = await fresh();
-    const create = {...body(p),...upload(p)};
+    const create = createWithPreview(p);
     const first = await item(agent(create));
     const a = await project(p), b = await project(p);
     const fallback = async () => {
-      const q = {...p,id:randomUUID()};
-      await item(agent({...body(q),...upload(q)}));
+      const q = newPrompt(p);
+      await item(agent(createWithPreview(q)));
       expect(await folders({approval:q.id})).toMatchObject({folder:{project_id:null,project_name:null}});
     };
     await fallback();
@@ -286,8 +277,8 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     await ask(p,1);
     await item(agent({...p,action:'revise',revision:1,response:'Revision',...upload(p,2)}));
     expect(await folders({approval:p.id})).toMatchObject({folder:{project_id:null,file_count:2}});
-    const linked = {...p,id:randomUUID()};
-    const direct = {...body(linked),...upload(linked)};
+    const linked = newPrompt(p);
+    const direct = createWithPreview(linked);
     const reply = await item(agent(direct));
     expect(reply.project_id).toBeNull();
     expect(JSON.stringify(reply)).not.toContain(a);
@@ -298,15 +289,15 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     const assigned = await fresh();
     await project(assigned,true);
     await raw`UPDATE sessions SET project_id=${b} WHERE id=${assigned.session_id}`;
-    expect(await item(agent({...body(assigned),...upload(assigned)}))).toMatchObject({project_id:b});
+    expect(await item(agent(createWithPreview(assigned)))).toMatchObject({project_id:b});
     expect(await folders({approval:assigned.id})).toMatchObject({folder:{project_id:b}});
     expect(await link(assigned,b)).toBeNull();
     await raw`UPDATE users SET is_admin=true WHERE id='owner'`;
     try {
       await raw`UPDATE projects SET owner_user_id=NULL WHERE id=${b}`;
       expect(await folders({approval:assigned.id})).toBeNull();
-      const another = {...assigned,id:randomUUID()};
-      await reject({...body(another),...upload(another)},'DEMO_UNAVAILABLE',409);
+      const another = newPrompt(assigned);
+      await reject(createWithPreview(another),'DEMO_UNAVAILABLE',409);
     } finally { await raw`UPDATE users SET is_admin=false WHERE id='owner'`; }
   });
 
@@ -321,8 +312,8 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
 
   it('adds one immutable page per revision, recovers retries, and carries only pins into history', async () => {
     const raw = db(), p = await fresh();
-    const create = {...body(p),...upload(p)};
-    const [first,retry] = await Promise.all([item(agent(create)),item(agent(create))]);
+    const create = createWithPreview(p);
+    const [first,retry] = await concurrentRetries(create);
     expect(retry).toEqual(first);
     expect(first.question).toEqual(create.question);
     expect(JSON.stringify(first)).not.toContain('First draft');
@@ -332,7 +323,7 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
     await ask(p,1);
     const updated = '<article>Second draft</article>';
     const revise = {...p,action:'revise',revision:1,response:'Adjusted',...upload(p,2,updated)};
-    const [second,again] = await Promise.all([item(agent(revise)),item(agent(revise))]);
+    const [second,again] = await concurrentRetries(revise);
     expect(again).toEqual(second);
     await reject({...revise,previews:create.previews});
     await reject({...revise,previews:undefined});
@@ -346,16 +337,16 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
       .toEqual([{revision:1,html:tiny},{revision:2,html:updated}]);
     expect(await raw`SELECT id FROM task_assets WHERE task_id=${p.task_id}`).toHaveLength(0);
     await item(agent({...p,action:'cancel',revision:3}));
-    const branch = {...p,id:randomUUID()};
-    await reject({...body(branch),source_id:p.id,source_revision:1,question:create.question},'DEMO_UNAVAILABLE',409);
-    expect(await item(agent({...body(branch),source_id:p.id,source_revision:1,...upload(branch)})))
+    const branch = newPrompt(p);
+    await reject({...branchBody(branch, p),question:create.question},'DEMO_UNAVAILABLE',409);
+    expect(await item(agent(createWithPreview(branch, p))))
       .toMatchObject({revision:1,revision_label:'1.2'});
     await item(agent({...branch,action:'cancel',revision:1}));
   });
 
   it('rejects malformed, oversized or mismatched pages without reserving a request or changing a head', async () => {
     const raw = db(), p = await fresh();
-    const good = {...body(p),...upload(p)};
+    const good = createWithPreview(p);
     const page = good.previews[0];
     const demo = good.question.options[0].demo!;
     for (const patch of [
@@ -393,7 +384,7 @@ export function htmlCases({db,bind,body,agent,item,submit,poll,foreign}: {
 
   it('rejects cross-task or cross-option copies, local requests, disabled components and transferred projects', async () => {
     const raw = db(), p = await fresh();
-    const create = {...body(p),...upload(p)};
+    const create = createWithPreview(p);
     const denied = (request:object) => reject(request,'DEMO_UNAVAILABLE',409);
     await denied({...create,capabilities:[]});
     expect([401,403]).toContain((await agent(create,foreign)).status);
