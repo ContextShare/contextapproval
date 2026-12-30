@@ -45,13 +45,16 @@ export async function success<T>(result: Promise<Response>): Promise<T> {
   return body;
 }
 
-export function revisionCases({bind, open, body, agent, submit, item, poll, foreign, attach, archive}: {
+export function revisionCases({bind, open, body, agent, submit, item, items, poll, foreign, attach, archive, disconnect, end}: {
   bind: (auth?: string) => Promise<Binding>;
   open: (b: Binding, changes?: Partial<Question>) => Promise<Prompt>;
   body: (p: Prompt, changes?: Partial<Question>) => object;
   agent: (b: object, auth?: Auth) => Promise<Response>;
   submit: (b: object) => Promise<Response>;
   item: (r: Promise<Response>) => Promise<ApprovalItem>;
+  items: () => Promise<ApprovalItem[]>;
+  disconnect: (p: Binding) => Promise<void>;
+  end: (p: Binding) => Promise<Response>;
   poll: (p: Prompt, revision?: number) => Promise<Response>;
   foreign: string;
   attach: (p: Binding, task: string) => Promise<void>;
@@ -127,6 +130,34 @@ export function revisionCases({bind, open, body, agent, submit, item, poll, fore
     await item(agent({...q,action:'cancel',revision:2}));
     expect(await item(agent(branch(writer,q,1)))).toMatchObject({revision:1, revision_label:'1.1.1'});
     expect(await item(poll(p))).toEqual(closed);
+  });
+
+  it('branches after the original run ends but not while its lease is merely offline', async () => {
+    const original = await bind(), writer = await bind();
+    const p = await open(original,{title:'Private offline prompt'});
+    const answered = await open(original);
+    const decision = (await item(submit(answer(answered)))).decision!;
+    await attach(writer,p.task_id);
+    const fresh = {...writer,task_id:p.task_id};
+    const request = branch(fresh,p,1);
+    await disconnect(original);
+    const state = async (id: string) => (await items()).find(q=>q.id===id)?.state;
+    expect(await state(p.id)).toBe('offline');
+    expect((await agent(request)).status).toBe(409);
+    expect((await agent(branch(fresh,answered,1))).status).toBe(409);
+
+    await success(end(original));
+    expect(await state(p.id)).toBe('cancelled');
+    expect(await state(answered.id)).toBe('cancelled');
+    const fork = await item(agent(request));
+    expect(fork).toMatchObject({state:'open',revision:1,revision_label:'1.1',decision:null});
+    expect(JSON.stringify(fork)).not.toContain('Private offline prompt');
+    expect(await item(agent(request))).toEqual(fork);
+    const next = await item(agent(branch(fresh,answered,1)));
+    expect(next).toMatchObject({state:'open',revision_label:'1.1',decision:null});
+    expect(JSON.stringify(next)).not.toContain(decision.id);
+    expect((await agent({...fresh,id:next.id,action:'consume',revision:1,decision_id:decision.id})).status).toBe(409);
+    expect((await submit(answer(p))).status).toBe(409);
   });
 
   it('checks the current source owner, task and session even on a recovered create', async () => {

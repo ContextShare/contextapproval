@@ -482,7 +482,9 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
 
   htmlCases({db:() => db,bind,body,agent,item,submit,poll,foreign});
   revisionCases({
-    bind, open, body, agent, submit, item, poll, foreign,
+    bind, open, body, agent, submit, item, items, poll, foreign,
+    disconnect: async p => { await db`UPDATE session_writer_locks SET expires_at=clock_timestamp() WHERE session_id=${p.session_id}`; },
+    end: ({native_id,run_id}) => lifecycle.POST(request('plugin/lifecycle',token,{native_id,run_id,action:'end'})),
     attach: async (writer, task) => { await db`UPDATE sessions SET task_id=${task} WHERE id=${writer.session_id}`; },
     archive: async p => { await db`UPDATE sessions SET archived=true WHERE id=${p.session_id}`; },
   });

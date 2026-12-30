@@ -9,6 +9,21 @@ const score = (...values: (number | undefined | null)[]) => uncertainty(values.m
 describe('Approval pilot contract', () => {
   afterEach(() => vi.unstubAllEnvs());
 
+  it('rejects PCP credentials in questions and previews, including inside Markdown emphasis', async () => {
+    const {readBody} = await import('../src/lib/approval/http');
+    const read = (value: object) => readBody(new Request('https://pcp.test/api/v1/approvals', {
+      method:'POST', body:JSON.stringify(value),
+    }));
+    for (const prefix of ['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_']) {
+      const secret = prefix + 'a'.repeat(64);
+      await expect(read({question:{context:secret}})).rejects.toMatchObject({status:400,code:'INVALID_REQUEST'});
+      await expect(read({reason:'Review _' + secret + '_'})).rejects.toMatchObject({status:400,code:'INVALID_REQUEST'});
+      await expect(read({previews:[{html:'<p>_' + secret + '_</p>'}]}))
+        .rejects.toMatchObject({status:400,code:'INVALID_PREVIEW'});
+      expect(await read({text:prefix})).toEqual({text:prefix});
+    }
+  });
+
   it('describes local fallback on a disconnected or incompatible installation', () => {
     vi.stubEnv('PCP_APPROVAL_ENABLED','true');
     expect(approvalComponent('0.4.31')).toMatchObject({enabled:true,contract:'decision.wait.v1'});
