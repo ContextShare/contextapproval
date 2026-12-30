@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { expectFragments, renderHtml } from './render-html';
 import { QuestionDetail } from '../src/components/approvals/question';
 import { bridgePage } from '../src/components/approvals/task-history-access';
 import { AutoApproval, parseDemo } from '../src/components/approvals/controls';
@@ -14,7 +14,7 @@ const created = '2030-01-01T00:00:00Z';
 const later = '2030-01-01T01:00:00Z';
 
 // Server-render just the dialog body. The shared portal mounts only in a browser.
-vi.mock('../src/components/modal', () => ({ Modal: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock('../src/components/modal', () => ({ Modal: ({ children }: { children: ReactNode }) => children }));
 
 function item(id: string, changes: Partial<ApprovalItem> = {}): ApprovalItem {
   return {
@@ -187,21 +187,18 @@ describe('Approval recommendation preview', () => {
 });
 
 describe('Approval review form', () => {
-  // Vitest uses the classic JSX transform while Next supplies the automatic runtime.
-  beforeAll(() => { vi.stubGlobal('React', React); });
+  afterAll(() => { vi.unstubAllGlobals(); });
   it('shows the saved threshold and account scope in a collapsed, keyboard-accessible control', () => {
     for (const enabled of [true,false]) {
-      const html=renderToStaticMarkup(React.createElement(AutoApproval,{
+      const html = renderHtml(AutoApproval, {
         policy:{version:3,threshold:.5,enabled},busy:false,save:vi.fn(),
-      }));
+      });
       expect(html).toContain('<details');
       expect(html).not.toContain('<details open');
-      expect(html).toContain(enabled ? 'Below 0.5' : 'Off');
-      expect(html).toContain('role="switch"');
-      expect(html).toContain('Auto-approve across all sessions');
-      expect(html).toContain('Uncertainty below');
-      expect(html).toContain('step="0.001"');
-      expect(html).toContain('value="0.5"');
+      expectFragments(html,
+        enabled ? 'Below 0.5' : 'Off', 'role="switch"', 'Auto-approve across all sessions',
+        'Uncertainty below', 'step="0.001"', 'value="0.5"',
+      );
     }
   });
 
@@ -213,9 +210,8 @@ describe('Approval review form', () => {
     expect(filterQuestions([row],'inbox','restricted')).toEqual([row]);
     const saved=render({...row,state:'consumed',decision:{id:'choice',choice_id:'index',reason:'',at:later,
       source:'auto_approval',auto_approval:{enabled:true,threshold:.5,version:2,uncertainty:.3,confidence:.7}}});
-    expect(saved).toContain('Auto-approved · Option uncertainty 0.3 below 0.5');
-    expect(saved).toContain('Confidence 0.7 · Policy v2');
-    expect(saved).toContain('Uncertainty 1.00');
+    expectFragments(saved, 'Auto-approved · Option uncertainty 0.3 below 0.5',
+      'Confidence 0.7 · Policy v2', 'Uncertainty 1.00');
     expect(saved).not.toContain('Submit choice');
   });
   it('keeps the preview button outside the radio label, including in history', () => {
@@ -225,10 +221,9 @@ describe('Approval review form', () => {
     expect(render({...row,state:'consumed'})).toContain('Preview demo for SQL');
     expect(render(item('plain'))).not.toContain('Preview demo');
   });
-  afterAll(() => { vi.unstubAllGlobals(); });
-  const render = (question: ApprovalItem) => renderToStaticMarkup(React.createElement(QuestionDetail, {
+  const render = (question: ApprovalItem) => renderHtml(QuestionDetail, {
     item: question, busy: false, respond: vi.fn(),
-  }));
+  });
 
   it('opens the private upload folder from history and removes preview controls on opt-out', async () => {
     const settings = await import('../src/lib/use-component-settings');
@@ -240,8 +235,7 @@ describe('Approval review form', () => {
       const component = {id:'contextartifacts' as const,available:true,preferred:true,enabled:true};
       state.mockReturnValue({settings:{editable:true,components:[component]}});
       const markup = render(row);
-      expect(markup).toContain('href="/artifacts?approval_folder='+row.id+'"');
-      expect(markup).toContain('Preview demo for SQL');
+      expectFragments(markup, 'href="/artifacts?approval_folder='+row.id+'"', 'Preview demo for SQL');
       expect(render(item('plain'))).not.toContain('approval_folder');
       enabled.mockReturnValue(false);
       state.mockReturnValue({settings:{editable:true,components:[{...component,preferred:false,enabled:false}]}});
@@ -273,10 +267,7 @@ describe('Approval review form', () => {
     expect(exchanges(row,3)).toEqual([{source:'1',result:'1.1',question:'Check time.',answer:'Time checked.'}]);
     const html = render(row);
     expect(html).toMatch(/<select[^>]*aria-label="Revision"[^]*<option[^>]*value="3"[^>]*>Revision 1\.1<\/option>/);
-    expect(html).toContain('Branched from revision 1');
-    expect(html).toContain('Branch from revision 1.1');
-    expect(html).toContain('Check time.');
-    expect(html).toContain('Time checked.');
+    expectFragments(html, 'Branched from revision 1', 'Branch from revision 1.1', 'Check time.', 'Time checked.');
     expect(html).not.toMatch(/Discussion and history|Check budget|Budget checked|private-actor|private-decision-id|Prior prompt|Preview demo/);
     const closed = render({...row, state:'consumed',can_local:false});
     expect(closed).toContain('source_id=changes and source_revision=3');
@@ -295,24 +286,17 @@ describe('Approval review form', () => {
   });
 
   it('shows a scoped preview action even for one choice and explains why unavailable actions are disabled', () => {
-    const action = (items: ApprovalItem[]) => renderToStaticMarkup(React.createElement(RecommendationAction, {
+    const action = (items: ApprovalItem[]) => renderHtml(RecommendationAction, {
       plan: planReview(items), scope: 'Urgent', busy: false, open: vi.fn(),
-    }));
+    });
     const single = action([item('one')]);
-    expect(single).toContain('Approve all recommended');
-    expect(single).toContain('aria-haspopup="dialog"');
-    expect(single).toContain('1 of 1 eligible');
-    expect(single).toContain('Urgent');
+    expectFragments(single, 'Approve all recommended', 'aria-haspopup="dialog"', '1 of 1 eligible', 'Urgent');
     expect(single).not.toContain('disabled=""');
     const unavailable = action([item('offline', { state: 'offline' }),
       item('missing', { question: { ...item('missing').question, recommended_id: null } })]);
-    expect(unavailable).toContain('disabled=""');
-    expect(unavailable).toContain('Agent offline (1)');
-    expect(unavailable).toContain('No recommendation (1)');
+    expectFragments(unavailable, 'disabled=""', 'Agent offline (1)', 'No recommendation (1)');
     const large = action(Array.from({ length: 101 }, (_, i) => item(String(i))));
-    expect(large).toContain('101 of 101 eligible');
-    expect(large).toContain('disabled=""');
-    expect(large).toContain('100 eligible questions or fewer');
+    expectFragments(large, '101 of 101 eligible', 'disabled=""', '100 eligible questions or fewer');
   });
 
   it('focuses the top of a bulk review and identifies same-title questions in results', () => {
@@ -320,17 +304,15 @@ describe('Approval review form', () => {
     const skipped = [{ id: 'second-id', reason: 'Individual review' }];
     const review: Review = { preview_id: 'preview', expires_at: later, skipped,
       eligible: [{ id: 'first-id', revision: 2, choice_id: 'query' }] };
-    const html = renderToStaticMarkup(React.createElement(ReviewRecommendations, {
+    const html = renderHtml(ReviewRecommendations, {
       preview: { rows, scope: 'Search', review }, busy: false, close: vi.fn(), confirm: vi.fn(),
-    }));
+    });
     expect(html).toMatch(/<p [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>1 eligible · 1 excluded/i);
     expect(html).not.toMatch(/<button [^>]*data-autofocus/);
-    expect(html).toContain('Confirm 1 recommendation');
-    expect(html).toContain('Model confidence 50%');
-    expect(html).toContain('Uncertainty 1.00');
-    const result = renderToStaticMarkup(React.createElement(ReviewResults, {
+    expectFragments(html, 'Confirm 1 recommendation', 'Model confidence 50%', 'Uncertainty 1.00');
+    const result = renderHtml(ReviewResults, {
       rows, result: { accepted: ['first-id'], skipped }, close: vi.fn(),
-    }));
+    });
     expect(result).toMatch(/<h3 [^>]*data-autofocus[^>]*tabindex="-1"[^>]*>Accepted \(1\)/i);
     expect(result).toMatch(/first-id[^]*Skipped \(1\)[^]*second-id/);
   });
@@ -338,18 +320,15 @@ describe('Approval review form', () => {
   it('keeps accepted and skipped totals while hiding withdrawn titles, IDs and reasons', () => {
     const result = { accepted: ['withdrawn-accepted', 'current-question-id'],
       skipped: [{ id: 'withdrawn-skipped', reason: 'Private reason' }] };
-    const renderResults = (rows: ApprovalItem[]) => renderToStaticMarkup(React.createElement(ReviewResults, {
+    const renderResults = (rows: ApprovalItem[]) => renderHtml(ReviewResults, {
       rows, result, close: vi.fn(),
-    }));
+    });
     const partial = renderResults([item('current-question-id')]);
-    expect(partial).toContain('Accepted (2)');
-    expect(partial).toContain('Skipped (1)');
-    expect(partial).toContain('current-question-id');
+    expectFragments(partial, 'Accepted (2)', 'Skipped (1)', 'current-question-id');
     expect(partial).not.toMatch(/withdrawn-|Private reason/);
     expect(partial.match(/Question no longer available/g)).toHaveLength(2);
     const withdrawn = renderResults([]);
-    expect(withdrawn).toContain('Accepted (2)');
-    expect(withdrawn).toContain('Skipped (1)');
+    expectFragments(withdrawn, 'Accepted (2)', 'Skipped (1)');
     expect(withdrawn).not.toMatch(/withdrawn-|current-question-id|Private reason|Which search strategy/);
     expect(withdrawn.match(/Question no longer available/g)).toHaveLength(3);
   });
@@ -382,17 +361,14 @@ describe('Approval review form', () => {
   it('renders a prior decision without an enabled action or an editable answer', () => {
     const html = render(item('a', { state: 'consumed', can_local: false,
       decision: { id: 'answer', choice_id: 'index', at: later, reason: 'Ranking matters' } }));
-    expect(html).toContain('Decision · Index');
-    expect(html).toContain('Ranking matters');
-    expect(html).toContain('Decided');
+    expectFragments(html, 'Decision · Index', 'Ranking matters', 'Decided');
     expect(html).not.toMatch(/type="radio"|Submit choice|Ask for clarification|Decide locally/);
   });
 
   it('distinguishes a client without a waiter from an explicit local fallback', () => {
     const local = item('a', { state: 'local', can_local: false, can_clarify: false });
     const html = render(local);
-    expect(html).toContain('Local action required');
-    expect(html).toContain('cannot wait for remote decisions');
+    expectFragments(html, 'Local action required', 'cannot wait for remote decisions');
     expect(html).not.toMatch(/type="radio"|Submit choice|Ask for clarification|Decide locally/);
     const chosen = render({ ...local, history: [{ revision: 2, action: 'local', actor: 'owner', at: later, text: null }] });
     expect(chosen).toContain('Continue on the original device');

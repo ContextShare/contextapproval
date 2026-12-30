@@ -86,6 +86,9 @@ postgresSuite('bridges', 'owner-approved task history bridges (isolated PostgreS
     try {
       await send(owner,undefined,403);
       await send(owner,decide(req.id),403);
+      expect(await send(admin)).toMatchObject({
+        tasks:[{id:'hidden-id',title:'Hidden title',parent_id:null}], bridges:[],
+      });
       await sql`UPDATE users SET groups_json='["members"]' WHERE id='owner'`;
       await send(owner,decide(req.id));
       expect(await read('access-reader')).toHaveLength(1);
