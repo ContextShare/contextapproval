@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { QuestionDetail } from '../src/components/approvals/question';
-import { parseDemo } from '../src/components/approvals/controls';
+import { AutoApproval, parseDemo } from '../src/components/approvals/controls';
 import { questionSchema } from '../src/lib/approval/contract';
 import { exchanges, revisions } from '../src/lib/approval/revisions';
 import { RecommendationAction, ReviewRecommendations, ReviewResults } from '../src/components/approvals/review';
@@ -177,6 +177,35 @@ describe('Approval recommendation preview', () => {
 describe('Approval review form', () => {
   // Vitest uses the classic JSX transform while Next supplies the automatic runtime.
   beforeAll(() => { vi.stubGlobal('React', React); });
+  it('shows the saved threshold and account scope in a collapsed, keyboard-accessible control', () => {
+    for (const enabled of [true,false]) {
+      const html=renderToStaticMarkup(React.createElement(AutoApproval,{
+        policy:{version:3,threshold:.5,enabled},busy:false,save:vi.fn(),
+      }));
+      expect(html).toContain('<details');
+      expect(html).not.toContain('<details open');
+      expect(html).toContain(enabled ? 'Below 0.5' : 'Off');
+      expect(html).toContain('role="switch"');
+      expect(html).toContain('Auto-approve across all sessions');
+      expect(html).toContain('Uncertainty below');
+      expect(html).toContain('step="0.001"');
+      expect(html).toContain('value="0.5"');
+    }
+  });
+
+  it('distinguishes an automatic decision from the inbox uncertainty and shows required replies', () => {
+    const row=item('auto');
+    row.question.options[0].requires_text=true;
+    expect(render(row)).toContain('Reason required');
+    expect(planReview([row]).candidates).toHaveLength(0);
+    expect(filterQuestions([row],'inbox','restricted')).toEqual([row]);
+    const saved=render({...row,state:'consumed',decision:{id:'choice',choice_id:'index',reason:'',at:later,
+      source:'auto_approval',auto_approval:{enabled:true,threshold:.5,version:2,uncertainty:.3,confidence:.7}}});
+    expect(saved).toContain('Auto-approved · Option uncertainty 0.3 below 0.5');
+    expect(saved).toContain('Confidence 0.7 · Policy v2');
+    expect(saved).toContain('Uncertainty 1.00');
+    expect(saved).not.toContain('Submit choice');
+  });
   it('keeps the preview button outside the radio label, including in history', () => {
     const row = item('review');
     row.question.options[0].demo = {asset_id:'bd1866da-af96-4523-9b48-0bc6c8884444', version:1, sha256:'a'.repeat(64)};

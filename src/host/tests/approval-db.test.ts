@@ -4,7 +4,7 @@ import postgres from 'postgres';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { ApprovalItem, Question } from '../src/lib/approval/contract';
+import type { ApprovalItem, AutoPolicy, Question } from '../src/lib/approval/contract';
 import { htmlCases } from './approval-html-fixtures';
 
 import {
@@ -83,6 +83,13 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
 
   const submit = (body: object, auth: Auth = owner) => approvals.POST(request('approvals', auth, body));
   const inbox = (auth: Auth = owner) => approvals.GET(request('approvals', auth));
+  const policy = async (auth: Auth = owner) => (await success<{auto_approval:AutoPolicy}>(inbox(auth))).auto_approval;
+  const change = (version:number,enabled:boolean,threshold=.5,auth:Auth=owner) =>
+    submit({action:'set_auto_approval',version,enabled,threshold},auth);
+  async function toggle(enabled:boolean,threshold=.5) {
+    const next=change((await policy()).version,enabled,threshold);
+    return (await success<{auto_approval:AutoPolicy}>(next)).auto_approval;
+  }
   const latest = (id: string, auth?: Auth) =>
     context.GET(request('approvals/' + id + '/context', auth), {params: {id}});
   async function timeline(p: Binding, auth: Auth = owner, query = '') {
@@ -991,5 +998,140 @@ describe.skipIf(!enabled)('Approval inbox and bound local waiter (PostgreSQL)', 
     await dispatchNotifications(async (_device, _title, message) => { sent.push(message); return 'sent'; });
     expect(sent).toHaveLength(2);
     expect(await db`SELECT id FROM notification_deliveries WHERE object_id = ${p.id}`).toHaveLength(0);
+  });
+
+  it('keeps auto-approval off by default and serializes authenticated account edits across tabs',async()=>{
+    const defaults={enabled:false,threshold:.5,version:0};
+    expect(await policy()).toEqual(defaults);
+    expect(await policy(stranger)).toEqual(defaults);
+    const {createWebSession}=await import('../src/lib/web-session');
+    const recovery=await createWebSession('owner',new Date(),{method:'recovery'});
+    expect((await change(0,true,.5,recovery)).status).toBe(403);
+    expect((await change(0,true,.5,{...owner,csrfValue:'other'})).status).toBe(403);
+    expect((await change(0,true,.5,token)).status).toBe(401);
+    expect((await change(0,true,.0001)).status).toBe(400);
+    expect((await submit({action:'set_auto_approval',...defaults,owner_id:'other'})).status).toBe(400);
+    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','blocked');
+    try {
+      expect((await change(0,true)).status).toBe(403);
+      expect(await policy()).toBeUndefined();
+    } finally {vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','');}
+    expect(await policy()).toEqual(defaults);
+    try {
+      const replies=await Promise.all([change(0,true,.5),change(0,true,.3,secondTab)]);
+      expect(replies.map(response=>response.status).sort()).toEqual([200,409]);
+      const current=await policy();
+      expect(current).toEqual({version:1,enabled:true,threshold:replies[0].ok ? .5 : .3});
+      expect(await policy(secondTab)).toEqual(current);
+      expect(await policy(stranger)).toEqual(defaults);
+      expect(await db`SELECT details_json FROM events WHERE action='approval.auto_policy_changed' AND actor='user:owner'`)
+        .toEqual([{details_json:{previous:defaults,current}}]);
+      const migration=readFileSync('drizzle/074_approval_auto_policy.sql','utf8');
+      await db.unsafe(migration);
+      await db.unsafe(migration);
+      expect(await policy()).toEqual(current);
+    } finally {await toggle(false);}
+  });
+
+  it('answers a new qualifying request exactly once across retries and retains the policy through delivery',async()=>{
+    const binding=await bind(), tablet=await bind(otherDevice), other=await bind(foreign);
+    const old={...binding,id:randomUUID()}, original=body(old);
+    expect((await item(agent(original))).state).toBe('open');
+    const setting=await toggle(true);
+    try {
+      await db`INSERT INTO notification_settings(id,user_id,provider,bark_key,subscriptions)
+        VALUES ('web','owner','web',NULL,ARRAY['approval.requested'])`;
+      const manual=await open(binding,{manual_only:true});
+      expect(await db`SELECT 1 FROM notification_inbox WHERE user_id='owner' AND object_id=${manual.id}`).toHaveLength(1);
+      // A replay or poll of an existing question is never a new grant.
+      expect((await item(agent(original))).state).toBe('open');
+      expect((await item(poll(old))).decision).toBeNull();
+      const p={...binding,id:randomUUID()}, create=body(p,{recommended_id:'index'});
+      const [first,retry]=await Promise.all([item(agent(create)),item(agent(create))]);
+      expect(first).toEqual(retry);
+      const snapshot={...setting,confidence:.55,uncertainty:.45};
+      expect(first).toMatchObject({state:'answered',decision:{source:'auto_approval',choice_id:'bounded',
+        reason:'Automatically selected by the account policy.',auto_approval:snapshot}});
+      expect(first.uncertainty).toBeGreaterThan(.99);
+      expect(first.history.map(row=>row.action)).toEqual(['create','auto_answer']);
+      expect(first.history[1]).toMatchObject({actor:'policy:owner',revision:1,text:'bounded',auto_approval:snapshot});
+      expect(first.history[1].at).toBe(first.decision!.at);
+      expect((await submit(answer(p,'index'))).status).toBe(409);
+      expect(await db`SELECT 1 FROM notification_inbox WHERE object_id=${p.id}`).toHaveLength(0);
+      expect(await db`SELECT 1 FROM notification_deliveries WHERE object_id=${p.id}`).toHaveLength(0);
+      const {GET}=await import('../src/app/api/v1/tasks/[id]/approvals/route');
+      const taskHistory=await success<{items:{id:string;answer:string;automatic?:boolean}[]}>(GET(
+        request('tasks/'+p.task_id+'/approvals',owner),{params:{id:p.task_id}}));
+      expect(taskHistory.items.find(row=>row.id===p.id)).toMatchObject({answer:'Limit SQL rows',automatic:true});
+      const second=await item(agent(body({...tablet,id:randomUUID()},{recommended_id:null}),otherDevice));
+      expect(second.decision).toMatchObject({choice_id:'bounded',auto_approval:snapshot});
+      await open(other,{},foreign);
+      await toggle(false,.2);
+      expect(await item(agent(create))).toEqual(first);
+      const delivery={...p,revision:1,decision_id:first.decision!.id};
+      expect((await agent({...delivery,action:'consume'},otherDevice)).status).not.toBe(200);
+      expect((await item(agent({...delivery,action:'consume'}))).state).toBe('claimed');
+      const consumed=await item(agent({...delivery,action:'ack'}));
+      expect(consumed).toMatchObject({state:'consumed',decision:first.decision});
+      expect(await item(agent({...delivery,action:'ack'}))).toEqual(consumed);
+      expect(consumed.history.filter(e=>e.action==='auto_answer')).toHaveLength(1);
+      expect((await items()).find(row=>row.id===p.id)?.decision).toEqual(first.decision);
+      await open(binding);
+    } finally {
+      await db`DELETE FROM notification_settings WHERE id='web' AND user_id='owner'`;
+      await toggle(false);
+    }
+  });
+
+  it('keeps sensitive, local, tied, threshold-bound and free-text decisions with their reviewers',async()=>{
+    const binding=await bind();
+    await toggle(true,.2);
+    try {
+      const options=question.options.map((option,i)=>({...option,confidence:i ? .2 : .8}));
+      await open(binding,{options});
+      await toggle(true,.8);
+      await open(binding,{options:options.map(o=>({...o,confidence:.5}))});
+      const restricted=[
+        await open(binding,{impact:'security'}),await open(binding,{impact:'destructive'}),
+        await open(binding,{manual_only:true}),
+        await open(binding,{options:[{...options[0],label:'Other (write in your answer)'},options[1]]}),
+        await open(binding,{options:[{...options[0],requires_text:true},options[1]]}),
+      ];
+      const local=await item(agent({...body({...binding,id:randomUUID()}),capabilities:[]}));
+      expect(local).toMatchObject({state:'local',decision:null});
+      const preview=await success<Preview>(submit({action:'preview',items:restricted.map(p=>ref(p))}));
+      expect(preview.eligible).toEqual([]);
+      const text=restricted[4];
+      expect((await submit({...answer(text),reason:' '})).status).toBe(400);
+      expect((await item(poll(text))).decision).toBeNull();
+      const handled=await item(submit(answer(text)));
+      expect(handled.history.at(-1)).toMatchObject({action:'answer',actor:'user:owner'});
+      expect(handled.decision?.auto_approval).toBeUndefined();
+    } finally {await toggle(false);}
+  });
+
+  it('waits for a requested clarification, then checks a qualifying new revision once under the live policy',async()=>{
+    const p=await open(await bind());
+    await item(submit({...ref(p),action:'clarify',text:'Show the cost.'}));
+    const setting=await toggle(true);
+    try {
+      expect(await item(poll(p))).toMatchObject({state:'clarification',decision:null});
+      const revise={...p,action:'revise',revision:1,question:{...question,context:'Less than 50 ms.'},
+        response:'The bound is 50 ms.'};
+      const [saved,retry]=await Promise.all([item(agent(revise)),item(agent(revise))]);
+      expect(retry).toEqual(saved);
+      expect(saved).toMatchObject({revision:2,state:'answered',clarification:null,
+        decision:{choice_id:'bounded',auto_approval:{...setting,uncertainty:.45}}});
+      expect(saved.history.map(event=>event.action)).toEqual(['create','clarify','revise','auto_answer']);
+      expect(saved.history.at(-1)?.revision).toBe(2);
+      expect((await agent({...revise,response:'Changed'})).status).toBe(409);
+      expect(await item(poll(p,2))).toEqual(saved);
+      await setApproval(false);
+      try {
+        expect((await change(setting.version,true)).status).toBe(503);
+        expect((await agent(body({...p,id:randomUUID()}))).status).toBe(503);
+        expect(await item(poll(p,2))).toEqual(saved);
+      } finally {await setApproval(true);}
+    } finally {await toggle(false);}
   });
 });

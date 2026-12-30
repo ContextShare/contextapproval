@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { approvalComponent } from '../src/lib/approval/component';
-import { uncertainty } from '../src/lib/approval/contract';
+import { humanSchema, uncertainty } from '../src/lib/approval/contract';
 
 const score = (...values: (number | undefined | null)[]) => uncertainty(values.map((confidence, i) => ({
   id: String(i), label:'Example', advantage:'Simple', drawback:'Slower', confidence,
@@ -8,6 +8,15 @@ const score = (...values: (number | undefined | null)[]) => uncertainty(values.m
 
 describe('Approval pilot contract', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it('accepts only a bounded, versioned personal policy without a client-selected owner', () => {
+    const change={action:'set_auto_approval',enabled:true,threshold:0.5,version:0};
+    for (const threshold of [.001,.2,.501,1]) expect(humanSchema.safeParse({...change,threshold}).success).toBe(true);
+    for (const patch of [
+      {owner_id:'another'},{enabled:'true'},{version:-1},{version:.5},{version:undefined},{threshold:'0.5'},
+      {threshold:NaN},{threshold:0},{threshold:1.01},{threshold:-1},{threshold:.0999},{threshold:undefined},
+    ]) expect(humanSchema.safeParse({...change,...patch}).success).toBe(false);
+  });
 
   it('rejects PCP credentials in questions and previews, including inside Markdown emphasis', async () => {
     const {readBody} = await import('../src/lib/approval/http');
